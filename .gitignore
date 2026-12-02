@@ -37,10 +37,17 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 
+# ── MEPBMmanager: despliegue local (certs, backups, datos pg) ──
+frontend/certs/
+frontend/backups/
+pgdata/
+
 # ── MEPBMmanager: fuentes y volcados locales (no compilan ni se despliegan) ──
 wiki_*.txt
 db_*.sql
 query.sql
 *backup*.json
+# Scripts de digitalización: solo se versiona la herramienta en frontend/tools/map
 digitize_*.py
+!frontend/tools/map/digitize_*.py
 .opencode/

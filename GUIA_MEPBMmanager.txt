@@ -1,7 +1,7 @@
 ================================================================================
  MEPBMmanager — GUÍA COMPLETA Y ESTADO ACTUAL
  Módulo Third Age 2950 + sistema de órdenes + ES/EN
- Actualizado: 2026-09-16 · Rama master (GitHub: jaimecalvo83/MEPBMmanager)
+ Actualizado: 2026-12-02 · Rama master (GitHub: jaimecalvo83/MEPBMmanager)
 ================================================================================
 
 1. QUÉ ES
@@ -9,7 +9,7 @@
 Gestor web de partidas play-by-mail de Middle-earth (MEPBM), módulo 2950.
 - Backend: .NET 10 (API en puerto 5171).
 - Frontend: React + Vite (puerto 80 vía nginx).
-- Postgres (5432), Redis (6379, sin uso real).
+- Postgres (5432).
 - Todo corre con Docker Compose desde la carpeta frontend/.
 
 2. ARRANQUE Y OPERATIVA
@@ -21,31 +21,58 @@ Gestor web de partidas play-by-mail de Middle-earth (MEPBM), módulo 2950.
   Web: http://localhost:80
 
 IMPORTANTE:
-- El JSON maestro va DENTRO de la imagen backend:
+- El JSON maestro (fuente única, sin espejos) va DENTRO de la imagen backend:
   backend/MEPBMmanager.Api/Data/map2950_initial.json
-  (espejo en frontend/packages/shared/src/constants/map2950_initial.json;
-  mantenerlos idénticos). Tras editarlo: build --no-cache + up --force-recreate
-  y verificar contenido, no fiarse del "Built".
+  El front no lo usa (mapa por API). Tras editarlo: build --no-cache +
+  up --force-recreate y verificar contenido, no fiarse del "Built".
 - Las migraciones de base de datos se aplican solas al arrancar el backend.
+- CI en GitHub Actions (.github/workflows/ci.yml): dotnet test + EF pending-
+  model-changes + build del front + docker compose config/build.
+- Perfiles compose: backup (`docker compose --profile backup run --rm backup`)
+  y monitoring (`docker compose --profile monitoring up -d`, Prometheus :9090).
+  HTTPS: frontend/docker-compose.https.yml (+ nginx.https.conf, .env.example).
+- El healthcheck de web apunta a 127.0.0.1 (no localhost: wget resuelve ::1
+  y nginx solo escucha IPv4 → salía "unhealthy" en falso).
 - En PowerShell no usar comillas problemáticas en SQL: escribir el .sql en
   C:\Users\Iratxe\AppData\Local\Temp\opencode\ y pasarlo con:
     docker cp <fich> mepbm-postgres:/tmp/q.sql
     docker exec mepbm-postgres psql -U postgres -d mepbm -t -A -F "|" -f /tmp/q.sql
 - Login API: POST /api/auth/login {email,password} -> {token, user}.
-- Usuarios: admin@admin.com / admin123 (test_admin, ve y opera todo);
+- Usuarios (defaults SOLO desarrollo, rotar en prod vía frontend/.env
+  SEED_ADMIN_EMAIL/PASSWORD; en BD existentes cambiar la clave tras entrar):
+  admin@admin.com / admin123 (test_admin, ve y opera todo);
   alice..jack (*pass1), tina, p01..p14. El staff puede dar órdenes con
   personajes de cualquier nación.
 
 3. PARTIDAS Y MÓDULO 2950
 --------------------------------------------------------------------------------
 - 25 naciones reales del módulo + Corsairs como neutral.
-- 4 partidas vivas (Game 299 = Partida 25 completa):
-  Partida 25  6da926f5-87fc-4674-a3b1-7c77dd8d3b48  1716 hex (mapa completo)
-  Partida 10  d2c5ab32-2bc4-4937-8b20-e5355994cd07   500 hex (plantilla 6-10)
-  Partida 15  0a8e74bb-f78b-4806-8e0a-21de35252aa1   896 hex (plantilla 11-15)
-  Partida 20  3ec2b88b-334f-42db-9342-da3152e2c64d  1330 hex (plantilla 16-20)
-  Las pequeñas usan plantillas fijas + PNJs (1→1N, 2→2N, 3→1F+1D+1N,
-  4→1F+1D+2N) y recorte de mapa.
+- 1 partida viva de barrido (BARRIDO 2950, 30a4bdec-532f-4327-883e-5c70244a295d):
+  10 naciones reales de la plantilla 6-10 (Rohan, Northern/Southern Gondor,
+  Sinda + Dark Lieutenants, Dog, Fire, Cloud + White Wizard, Dunlendings),
+  3 turnos procesados con ~368 ordenes resueltas (todas las familias,
+  exitos + fallos) y 6+ battlereports variados (HC/LI/HI/AR/MA/LC).
+  Jugadores: alice..jack (pass conocidas *pass1). Solo datos del JSON 2950,
+  sin pjs inventados (se omiten a proposito 725/728/731/734/737 y 770).
+- BATALLA 2950 (149ad5e3-0ed7-4779-a103-1ced14beecbb): T3 batalla 21,21 en
+  ambos bandos, T4 duelo Tormog-Anborn (7 rondas), T6 batalla 29,24 de
+  5 rondas (tope 65%), T9 duelo de comandantes Ugluk-Aonghas (7 rondas).
+- Batallas visibles en ambos bandos: evento battle/duel con defensor para
+  que el informe del defensor muestre el combate (antes solo el atacante).
+- Desglose de batalla: cabecera (hex, terreno, fuerzas por tipo, moral,
+  training, máquinas, comandante+CR, táctica), modificadores por tipo
+  (arma, armadura, terreno, táctica best/worst, x táctica, x relación,
+  artefactos, hechizos), todas las rondas y cierre (moral, caídos).
+  Duelo con secuencia de tiradas. Asalto con valores de fuerte/máquinas/
+  tamaño. Todo en order.Result (primera línea intacta).
+- FIX 225: SpellFromParameters no leía spellId y los hechizos de combate
+  jamás entraban en batalla (Ren/Elfhild/Tughaib lanzaban al vacío).
+  Test Combat225_DefensiveSpellProtectsDefender.
+- NOTA motor: tras CleanupDisbanded/Remove, EF anula order.Army/Navy:
+  capturar hex/ids en locales ANTES (cazado por NRE en tests).
+- NOTA rondas: tope de bajas por ronda al 65% en batallas terrestres y
+  navales (antes casi todo resolvía en R1 por construcción); con tope salen
+  2-6 rondas con desglose (ver BATALLA T6: 5 rondas).
 - Khand integrada con datos reales de turno 0 (Game 299): stats, centros,
   hechizos con rango, mandos, artefactos y capital Sturlurtsa Khand (41,33).
 - Flujo: setup (invitar, aceptar, asignar) → turnos orders_open →
@@ -57,8 +84,9 @@ IMPORTANTE:
 
 4. SISTEMA DE ÓRDENES (el corazón)
 --------------------------------------------------------------------------------
-- 142 definiciones de orden; el dispatcher resuelve ~140. Faltan 960/965
-  (genéricas) y hay STUBs (357, 942, 947, 948, 990, 580/585 solo por TXT).
+- 142 definiciones de orden; el dispatcher resuelve las 142 (357, 580/585 con
+  fase propia, 947/948 con origen, 960/965 al turno siguiente, 990 canon).
+  Solo 942 sigue bloqueada (Cuarta Edad).
 - Endpoints (todo con ?lang=es para español):
     GET    /games/{id}/orders/eligible?characterId=..  → qué puede hacer
     POST   /games/{id}/orders/estimate                 → formulario + costes en vivo
@@ -84,8 +112,11 @@ IMPORTANTE:
 - La fuerza se deriva del personaje (sin selectores army/navy): la orden
   guarda snapshot del ejército; en el resolve, ejército del personaje y
   como legado la primera de la nación. Destino (destArmyId) sí se elige.
-- Submit directo por API no valida (valida el front + el resolve falla con
-  mensaje). Validate-All solo mira muerto/secuestrado (superficial, ver §8).
+- Submit validado en servidor con las MISMAS reglas que el estimate (params
+  normalizados y guardados: lo validado == lo resuelto; 400 con errors[] —
+  un bot o una llamada directa a la API no cuela basura). Validate-All
+  revalida todas las pendientes con esas reglas y devuelve errores por orden
+  (el front los muestra en el ValidationModal).
 
 5. REGLAS IMPLEMENTADAS (fuente: wiki.mepbm.com + PDFs turno 0)
 --------------------------------------------------------------------------------
@@ -98,17 +129,21 @@ IMPORTANTE:
   AR 6/2, MA 2/2), mejor/peor táctica por tipo, modificadores de terreno,
   moral, training, armas, comandante, clima, hechizos, artefactos.
   La táctica sale de la orden de ataque (230/235/240/250/255); sin táctica
-  es neutra (100%, sin bonus). El defensor siempre va sin táctica.
+  es neutra (100%, sin bonus). El defensor usa la táctica de su 240 de este
+  turno para ese ejército (la del comandante si hay varias); sin 240, neutra.
   Hechizos de combate con valores de la wiki (104 Resistances = 750).
 - Magia: 71 hechizos con colegio, dificultad, orden de casteo,
   prerequisitos, info requerida y efecto completo. Perdidos: 244/246/248
   (combate, solo Sirvientes) + 502/504/508/510/512 (invocación).
+  502/504/510 sin acceso en wiki: otorgados por diseño (hechicero/reyes
+  oscuros 502/504, mago blanco/montaraces 510).
   Curar necesita mismo hex; lore revela según hechizo (pjs, comandantes,
   naciones, bandos, artefactos, hex); 940 ignora dianas ajenas al hechizo.
 - Artefactos: catálogo wiki de 213 (número + beneficio + poder). Tipos de
   combate/movimiento (Boots)/scry (Mirror,Orb,Sphere)/ocultación
-  (Cloak,Robes) + alineamiento bueno/malo. Anillo #14: orden 990 solo en
-  34,23, en solitario y no neutral.
+  (Cloak,Robes) + alineamiento bueno/malo. Anillo #14: orden 990 dos veces el
+  mismo turno en 34,23, en solitario y no neutral: termina la partida con
+  victoria del bando (Monte del Destino / Sauron).
 - Centros: tamaños (camp 100 … city 500 reclutas), lealtad, producción,
   puertos/fondeaderos, fuertes (tower→citadel), ocultos/asediados.
 - Economía: impuestos por tamaño×tasa, upkeep (tropas, puertos, barcos,
@@ -128,7 +163,12 @@ IMPORTANTE:
 --------------------------------------------------------------------------------
 Pestañas: Nación, Mapa (leyenda + hex clicable), Ciudades, Ejércitos,
 Personajes, Órdenes, Mensajes, Relaciones (solo lectura; se cambian con
-180/185), Informes, Standings.
+180/185), Informes, Standings, Jugadores (usuario→nación→bando).
+Informes sigue la nación de la barra lateral (sin desplegable propio).
+- Nuevas: olvidé/reset de contraseña desde el login; modal de validación con
+  el detalle de los campos rechazados (submit rechazado y Validar todo);
+  exportación del snapshot de nación (ExportSnapshotButton); pausa/reanudar
+  de partida para el admin del Dashboard (aviso de pausa para el resto).
 - Tarjetas espaciosas por secciones; tooltips cuadrados con toda la info
   en órdenes (título, tipo, dificultad, prerrequisitos, info requerida,
   descripción), tropas (Str/Con, consumo, tácticas, terreno, equipo),
@@ -152,10 +192,17 @@ táctica opcional · 500 validaba targetNationId inexistente (siempre fallaba)
 · 785 fallaba siempre · 347 pedía destArmyId que el resolve no leía · 660
 sin amount · auto = primera armada en vez de la del personaje · 205/805/
 935/945 sin tipo/alineamiento · 990 pedía capital (es 34,23 en solitario) ·
-780 pedía capital de más · duplicados en RequiresFor · NRE en 610 sin
-target · hex decorativos que el resolve ignora (520/525/530/535/550) ·
-AsSplitQuery por timeouts · JWT: la clave persiste reinicios · nginx sin
-caché para index.html (assets con hash a 1 año).
+ 780 pedía capital de más · duplicados en RequiresFor · NRE en 610 sin
+ target · hex decorativos que el resolve ignora (520/525/530/535/550) ·
+ AsSplitQuery por timeouts · JWT: la clave persiste reinicios · nginx sin
+ caché para index.html (assets con hash a 1 año).
+ DELETE de partida reventaba por FKs (artefactos→personajes, hechizos,
+ órdenes, resultados de turno, mensajes→nación, players→nación): reordenado
+ el borrado (dependientes primero, players antes que naciones).
+ Resolve sin orden determinista (el orden de llegada de la BD decidía y la
+ 2ª orden a veces resolvía antes que la 1ª: p. ej. 230 antes que 850 con
+ ambos ejércitos ya en el mismo hex): ahora OrderBy SubmittedAt estable
+ (orden de envío = orden de resolución, 322 tests verdes).
 
 8. PENDIENTE / LIMITACIONES CONOCIDAS
 --------------------------------------------------------------------------------
@@ -168,16 +215,20 @@ caché para index.html (assets con hash a 1 año).
 [Regla] Disolver ejército con <100 tropas o comandante muerto sin relevo.
 [Regla] Arqueros empiezan con armas de acero (sabor, sin efecto).
 [Regla] 'without' como auto-pass en elegibilidad (lo cubre el estimate).
-[Front] Validate-All superficial (solo muerto/secuestrado).
-[Front] Submit directo por API no valida (valida front + resolve).
 [Front] TacticOptions muestra códigos (ch/su/fl…).
-[Front] Scouts (910/915/925/930) con tirada simplificada.
-[Orden] 580/585 solo por TXT. STUBs: 357, 942, 947, 948, 960, 965, 990.
+[Front] Scouts (910/915/925/930) informan (ejércitos, PCs, pjs del hex).
+[Orden] 580/585 con fase propia (cobertura antes que destape). 942 solo Cuarta Edad.
 [Datos] Habilidades de nación en EN dentro de DisplayNamesEn (ES primero).
-[Infra] Suite xUnit (backend/MEPBMmanager.Tests, 106 verdes): combate, economía,
-  catálogos, duelos, integración de turno (InMemory) y servicio de órdenes.
+[Infra] Suite xUnit (backend/MEPBMmanager.Tests, 341 verdes): combate, economía,
+  catálogos, duelos, integración de turno (InMemory), servicio de órdenes, auth,
+  mercado, lifecycle, scheduling, duo, challenge y el barrido OrdersSweepTests
+  (las 142 órdenes con éxito+fallo en 4 turnos). El barrido es sensible al azar
+  del combate (RNG sin sembrar): las órdenes de un personaje se envían ANTES
+  que la batalla de su ejército, porque ResolveBattleCharacters da 10% de
+  muerte a pasajeros no comandantes (lo vivido con el Warmage de la 230:
+  si la 230 se resolvía antes, 225/120 fallaban con "Character is dead").
   `dotnet test backend/MEPBMmanager.Tests`. Más verificación manual por API (§9).
-[Infra] Redis desplegado sin uso.
+[Infra] Sin Redis (mencionado por error en versiones viejas de esta guía).
 
 9. VERIFICACIÓN RÁPIDA (ejemplos reales usados)
 --------------------------------------------------------------------------------

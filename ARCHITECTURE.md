@@ -51,7 +51,7 @@
    locales de una letra (`t`, `n`, `pars`); las reglas reciben `(código,
    scope)`; sin `out` (devolver records); sin código muerto ni duplicados
    (si lo ves, extráelo o bórralo).
-4. `dotnet test backend/MEPBMmanager.Tests` (106+ verdes: combate, economía,
+4. `dotnet test backend/MEPBMmanager.Tests` (341 verdes: combate, economía,
    catálogos, duelos, integración de turno con InMemory, servicio de
    órdenes) antes de subir.
 5. Español en comentarios, inglés en identificadores.
