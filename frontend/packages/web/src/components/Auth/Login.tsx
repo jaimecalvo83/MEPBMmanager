@@ -64,6 +64,9 @@ export default function Login() {
         <p className="text-center text-gray-400 text-sm">
           {t('auth.noAccount')} <a href="/register" className="text-mepbm-gold hover:underline">{t('auth.register')}</a>
         </p>
+        <p className="text-center text-gray-400 text-sm">
+          <a href="/forgot-password" className="text-mepbm-gold hover:underline">{t('auth.forgotPassword')}</a>
+        </p>
       </form>
     </div>
   );

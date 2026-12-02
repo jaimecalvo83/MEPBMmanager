@@ -64,10 +64,10 @@ npm run dev
 - Frontend en: `http://localhost:5173`
 - El proxy de Vite reenvía `/api` → `http://localhost:5171` (configurado en `vite.config.ts`)
 
-### Credenciales de prueba
+### Credenciales de prueba (seed de desarrollo, `SEED_DEMO_USERS=true`)
 
-- Email: `test@mepbm.com`
-- Contraseña: `Password123!`
+- Jugadora: `alice@example.com` / `alicepass1`
+- Admin de pruebas: `tina@example.com` / `tinapass1`
 
 ## Endpoints de la API
 
@@ -110,11 +110,66 @@ docker-compose up -d --build
 Levanta: `postgres` + `backend` (.NET, puerto 5171) + `web` (nginx, puerto 80).
 El nginx redirige `/api` al servicio `backend`.
 
+## HTTPS (dominio propio)
+
+Sin dominio no se puede provisionar nada: con dominio, en el VPS:
+
+```bash
+cd frontend
+sudo apt install -y certbot
+sudo certbot certonly --standalone -d tu-dominio --non-interactive --agree-tos -m admin@tu-dominio
+mkdir -p certs
+sudo cp /etc/letsencrypt/live/tu-dominio/fullchain.pem certs/
+sudo cp /etc/letsencrypt/live/tu-dominio/privkey.pem certs/
+sudo chown -R $USER:$USER certs && chmod 600 certs/*
+CORS_ALLOWED_ORIGINS=https://tu-dominio  # en .env
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+```
+
+Sirve 443 con HSTS y redirige 80→443 (`packages/web/nginx.https.conf`).
+Renueva con `certbot renew` y repite la copia (o un cron que lo haga).
+
+## Backups (pg_dump)
+
+Bajo demanda (no arranca con `up` normal); guarda en `frontend/backups/`
+(gitignoreado) y rota por `BACKUP_RETENTION_DAYS` (defecto 14):
+
+```bash
+cd frontend
+docker compose --profile backup run --rm backup
+```
+
+Restaura un `.sql.gz` (SQL plano):
+
+```bash
+gunzip -c backups/mepbm-<fecha>.sql.gz | docker compose exec -T postgres psql -U postgres -d mepbm
+```
+
+Automatiza con cron: `0 4 * * * cd /opt/mepbm/frontend && docker compose --profile backup run --rm backup`.
+
+## Monitoring (Prometheus)
+
+Bajo demanda (no arranca con `up` normal). El backend expone `/metrics`
+(contadores `mepbm_games_total`, `mepbm_orders_pending_total`, etc.):
+
+```bash
+cd frontend
+docker compose --profile monitoring up -d
+```
+
+UI en `http://<vps>:9090` (targets + gráfica de `mepbm_*`, retención 30d).
+
+## CI (GitHub Actions)
+
+`.github/workflows/ci.yml`: `dotnet test` + chequeo de migraciones,
+`tsc` + `vite build` del front y `docker compose build` (+ validación del
+override HTTPS). Sin push de imágenes (no hay registry configurado).
+
 ## Características
 
 - Gestión de partidas (crear, unirse, empezar, procesar turnos)
-- 20 naciones para el escenario 2950 (Free Peoples, Dark Servants, Neutrales)
-- Sistema de ~120 órdenes (económicas, reclutamiento, combate, magia, mercado, espionaje)
+- 25 naciones para el escenario 2950 (Free Peoples, Dark Servants, Neutrales)
+- Sistema de 142 órdenes (económicas, reclutamiento, combate, magia, mercado, espionaje)
 - Combate de ejércitos/armadas con terreno y tácticas
 - Economía: impuestos, mercado, producción, mantenimiento
 - Diplomacia: relaciones entre naciones, cambio de alianzas

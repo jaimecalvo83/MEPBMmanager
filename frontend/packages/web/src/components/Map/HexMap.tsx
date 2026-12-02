@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -8,7 +8,7 @@ import {
   MAP2950_FORD_SIDES,
   MAP2950_BRIDGE_SIDES,
 } from '@MEPBMmanager/shared';
-import { useLang, terrainLabel, charTypeLabel, pcSizeLabel, fortLabel as fortName } from '../../i18n/lang';
+import { useLang, terrainLabel, fortLabel as fortName, nationName as trNation } from '../../i18n/lang';
 
 interface HexTile {
   q: number;
@@ -25,6 +25,7 @@ interface HexTile {
 interface MapArmy {
   id: string;
   name: string;
+  nationId?: string;
   locationHex: string;
   commanderId?: string;
   heavyCavalry?: number;
@@ -38,6 +39,7 @@ interface MapArmy {
 interface MapCharacter {
   id: string;
   name: string;
+  nationId?: string;
   type: string;
   locationHex: string;
   isChampion?: boolean;
@@ -52,10 +54,18 @@ interface MapCharacter {
 interface MapCentre {
   id: string;
   name: string;
+  nationId?: string;
   locationHex: string;
   isCapital: boolean;
   size?: string;
   fortification?: string;
+}
+
+interface MapNation {
+  id: string;
+  name: string;
+  allegiance?: string;
+  color?: string;
 }
 
 interface HexMapProps {
@@ -65,6 +75,10 @@ interface HexMapProps {
   populationCentres?: MapCentre[];
   onHexClick?: (q: number, r: number) => void;
   selectedHex?: { q: number; r: number } | null;
+  // Ríos/caminos/vados oficiales del JPG 2950: solo en mapas 2950.
+  // En mapas generados (DUO/adaptativos) se apagan o saldrían fantasma.
+  officialFeatures?: boolean;
+  nations?: MapNation[];
 }
 
 const TERRAIN_COLORS: Record<string, string> = {
@@ -111,11 +125,110 @@ function getHexCorners(cx: number, cy: number): [number, number][] {
   return corners;
 }
 
-export default function HexMap({ hexes, armies = [], characters = [], populationCentres = [], onHexClick, selectedHex }: HexMapProps) {
-  const { t } = useLang();
+export default function HexMap({ hexes, armies = [], characters = [], populationCentres = [], onHexClick, selectedHex, officialFeatures = true, nations = [] }: HexMapProps) {
+  const { t, lang } = useLang();
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const fittedKeyRef = useRef<string | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const [hoveredHex, setHoveredHex] = useState<{ q: number; r: number } | null>(null);
+  // Ficha fijada: se fija sola tras 3 s sobre el hex (o al clicar) y solo
+  // se cierra con el aspa.
+  const [pinnedHex, setPinnedHex] = useState<{ q: number; r: number } | null>(null);
+
+  // Sin temporizador colgado al desmontar.
+  useEffect(() => () => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+  }, []);
+
+  const escHtml = (s: string) => s
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  type HexEntity = {
+    hex: string;
+    type: 'pc' | 'army' | 'character';
+    name: string;
+    detail: string;
+    faction: string;
+    factionColor?: string;
+    data: any;
+  };
+
+  const nationById = useMemo(() => {
+    const m = new Map<string, MapNation>();
+    for (const n of nations) m.set(n.id, n);
+    return m;
+  }, [nations]);
+
+  const factionOf = (nationId?: string): { name: string; color?: string } => {
+    if (!nationId) return { name: '' };
+    const n = nationById.get(nationId);
+    return n ? { name: trNation(n.name, lang), color: n.color } : { name: '' };
+  };
+
+  const entitiesByHex = useMemo(() => {
+    const list: HexEntity[] = [];
+    const charById = new Map<string, MapCharacter>();
+    for (const c of characters) charById.set(c.id, c);
+
+    for (const pc of populationCentres) {
+      const f = factionOf(pc.nationId);
+      list.push({
+        hex: pc.locationHex,
+        type: 'pc',
+        name: pc.name,
+        detail: pc.fortification ? fortName(pc.fortification, t) : '',
+        faction: f.name,
+        factionColor: f.color,
+        data: pc,
+      });
+    }
+    for (const army of armies) {
+      const totalTroops = (army.heavyCavalry || 0) + (army.lightCavalry || 0) +
+        (army.heavyInfantry || 0) + (army.lightInfantry || 0) +
+        (army.archers || 0) + (army.menAtArms || 0);
+      const commander = army.commanderId ? charById.get(army.commanderId) : null;
+      const general = commander ? ` — ${t('map.commander')}: ${commander.name}` : '';
+      const f = factionOf(army.nationId);
+      list.push({
+        hex: army.locationHex,
+        type: 'army',
+        name: army.name,
+        detail: `${t('army.troopsWord', { n: totalTroops })}${general}`,
+        faction: f.name,
+        factionColor: f.color,
+        data: army,
+      });
+    }
+    for (const char of characters) {
+      const f = factionOf(char.nationId);
+      list.push({
+        hex: char.locationHex,
+        type: 'character',
+        name: char.name,
+        detail: '',
+        faction: f.name,
+        factionColor: f.color,
+        data: char,
+      });
+    }
+
+    const byHex = new Map<string, HexEntity[]>();
+    for (const e of list) {
+      if (!byHex.has(e.hex)) byHex.set(e.hex, []);
+      byHex.get(e.hex)!.push(e);
+    }
+    return byHex;
+  }, [armies, characters, populationCentres, nations, t]);
+
+  // Etiqueta corta por tipo: ciudades nombre+fort, ejércitos +tropas/mando,
+  // personajes solo nombre; todos con facción dueña.
+  const entityLabel = (e: HexEntity): string => {
+    const f = e.faction ? ` · ${e.faction}` : '';
+    if (e.type === 'pc') return `${e.name}${e.detail ? ` [${e.detail}]` : ''}${f}`;
+    if (e.type === 'army') return `${e.name} — ${e.detail}${f}`;
+    return `${e.name}${f}`;
+  };
 
   useEffect(() => {
     if (!mapRef.current || mapInstanceRef.current) return;
@@ -153,64 +266,8 @@ export default function HexMap({ hexes, armies = [], characters = [], population
       return { q, r };
     };
 
-    // ── Group all entities by hex ──
-    type HexEntity = {
-      hex: string;
-      type: 'pc' | 'army' | 'character';
-      name: string;
-      detail: string;
-      data: any;
-    };
-    const allEntities: HexEntity[] = [];
-
-    // Build commander lookup for army tooltips
-    const charById = new Map<string, MapCharacter>();
-    for (const c of characters) charById.set(c.id, c);
-
-    for (const pc of populationCentres) {
-      const sizeTxt = pcSizeLabel(pc.size, t);
-      const fortTxt = pc.fortification ? ` [${fortName(pc.fortification, t)}]` : '';
-      allEntities.push({
-        hex: pc.locationHex,
-        type: 'pc',
-        name: pc.name,
-        detail: `${sizeTxt}${pc.isCapital ? ` ${t('map.capitalSuffix')}` : ''}${fortTxt}`,
-        data: pc,
-      });
-    }
-    for (const army of armies) {
-      const totalTroops = (army.heavyCavalry || 0) + (army.lightCavalry || 0) +
-        (army.heavyInfantry || 0) + (army.lightInfantry || 0) +
-        (army.archers || 0) + (army.menAtArms || 0);
-      const commander = army.commanderId ? charById.get(army.commanderId) : null;
-      const general = commander ? ` — ${t('map.commander')}: ${commander.name}` : '';
-      allEntities.push({
-        hex: army.locationHex,
-        type: 'army',
-        name: army.name,
-        detail: `${t('army.troopsWord', { n: totalTroops })}${general}`,
-        data: army,
-      });
-    }
-    for (const char of characters) {
-      const loose = !char.armyId;
-      const skills = `Cmd:${char.commandSkill || 0} Agt:${char.agentSkill || 0} Emb:${char.emissarySkill || 0} Mge:${char.mageSkill || 0}`;
-      const champ = char.isChampion ? ` [${t('char.champion')}]` : '';
-      const looseTag = loose ? ` (${t('map.loose')})` : '';
-      allEntities.push({
-        hex: char.locationHex,
-        type: 'character',
-        name: char.name,
-        detail: `${charTypeLabel(char.type, t)}${champ}${looseTag} — ${skills} HP:${char.health || 0}`,
-        data: char,
-      });
-    }
-
-    const byHex = new Map<string, HexEntity[]>();
-    for (const e of allEntities) {
-      if (!byHex.has(e.hex)) byHex.set(e.hex, []);
-      byHex.get(e.hex)!.push(e);
-    }
+    // Entidades por hex (memo fuera del efecto: también la usa la ficha fijada).
+    const byHex = entitiesByHex;
 
     const entityIcon = (type: string) => type === 'pc' ? '★' : type === 'army' ? '⚔' : '●';
 
@@ -233,9 +290,26 @@ export default function HexMap({ hexes, armies = [], characters = [], population
         fillOpacity: 0.8,
       }).addTo(map);
 
-      polygon.on('click', () => onHexClick?.(hex.q, hex.r));
-      polygon.on('mouseover', () => setHoveredHex({ q: hex.q, r: hex.r }));
-      polygon.on('mouseout', () => setHoveredHex(null));
+      polygon.on('click', () => {
+        if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+        setPinnedHex({ q: hex.q, r: hex.r });
+        onHexClick?.(hex.q, hex.r);
+      });
+      polygon.on('mouseover', () => {
+        setHoveredHex({ q: hex.q, r: hex.r });
+        if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+        // 3 s quieto sobre el hex → se fija solo, sin clicar.
+        hoverTimerRef.current = window.setTimeout(() => {
+          setPinnedHex({ q: hex.q, r: hex.r });
+        }, 3000);
+      });
+      polygon.on('mouseout', () => {
+        setHoveredHex(null);
+        if (hoverTimerRef.current) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+      });
 
       // Tooltip with terrain + features + entities
       const hexKey = `${hex.q},${hex.r}`;
@@ -249,17 +323,15 @@ export default function HexMap({ hexes, armies = [], characters = [], population
       if (hex.hasBridge) feats.push(t('map.bridge'));
       if (feats.length > 0) tooltipText += `\n${feats.join(' · ')}`;
       for (const e of hexEntities) {
-        tooltipText += `\n${entityIcon(e.type)} ${e.name} (${e.detail})`;
+        tooltipText += `\n${entityIcon(e.type)} ${escHtml(entityLabel(e))}`;
       }
       polygon.bindTooltip(tooltipText, { permanent: false, direction: 'top', className: 'hex-tooltip' });
     }
 
     // ── Draw 2950 rivers, roads, fords & bridges like the official JPG ──
-    // Uses the digitized hex-side lists (map2950_features): rivers run ALONG
-    // the shared hex edge; roads join the midpoints of a hex's road sides;
-    // fords/bridges are ticks on the side midpoint. Only for the 2950 module.
-    // On cropped maps (brackets 10/15/20) only sides with both hexes present.
-    if (hexes.length > 0) {
+    // Solo mapas 2950: en generados (DUO/adaptativos) saldrían fantasma
+    // porque sus ids 0..8 colisionan con los del mapa real.
+    if (officialFeatures && hexes.length > 0) {
       const present = new Set(
         hexes.map((h: any) => `${String(h.q).padStart(2, '0')}${String(h.r).padStart(2, '0')}`)
       );
@@ -347,7 +419,7 @@ export default function HexMap({ hexes, armies = [], characters = [], population
         iconAnchor: [HEX_SIZE / 2, HEX_SIZE / 2],
       });
       L.marker(toLatLng({ x, y }), { icon, interactive: false }).addTo(map)
-        .bindTooltip(tooltip, { permanent: false, direction: 'top', offset: [0, -10] });
+        .bindTooltip(escHtml(tooltip), { permanent: false, direction: 'top', offset: [0, -10] });
     };
 
     const pcHtml = (isCapital: boolean, off?: { dx: number; dy: number }) =>
@@ -376,51 +448,58 @@ export default function HexMap({ hexes, armies = [], characters = [], population
 
       if (otherEntities.length === 0 && looseChars.length > 0) {
         // Only loose characters on this hex — show diamond with count
-        const list = looseChars.map(e => `${e.name} (${e.detail})`).join(', ');
-        addMarker(hex, looseCharsHtml(looseChars.length), `Loose characters: ${list}`);
+        const list = looseChars.map(entityLabel).join(', ');
+        addMarker(hex, looseCharsHtml(looseChars.length), `${t('map.looseChars')}: ${list}`);
       } else if (otherEntities.length === 1 && looseChars.length > 0) {
         // One main entity + loose chars — show entity + diamond
         const e = otherEntities[0];
-        const mainTooltip = e.type === 'pc' ? `${e.name} (${e.detail})` : e.type === 'army' ? `${e.name} — ${e.detail}` : `${e.name} (${e.detail})`;
-        const looseList = looseChars.map(c => c.name).join(', ');
-        if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital), `${mainTooltip}\n◆ Loose: ${looseList}`);
-        else if (e.type === 'army') addMarker(hex, armyHtml(), `${mainTooltip}\n◆ Loose: ${looseList}`);
-        else addMarker(hex, charHtml(e.data.type), `${mainTooltip}\n◆ Loose: ${looseList}`);
+        const mainTooltip = entityLabel(e);
+        const looseList = looseChars.map(entityLabel).join(', ');
+        if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital), `${mainTooltip}\n◆ ${t('map.loose')}: ${looseList}`);
+        else if (e.type === 'army') addMarker(hex, armyHtml(), `${mainTooltip}\n◆ ${t('map.loose')}: ${looseList}`);
+        else addMarker(hex, charHtml(e.data.type), `${mainTooltip}\n◆ ${t('map.loose')}: ${looseList}`);
       } else if (otherEntities.length > 0 && looseChars.length > 0) {
         // Multiple entities + loose chars — show with offsets + diamond
         otherEntities.forEach((e, i) => {
           const off = offsets[i % offsets.length];
-          const tooltip = e.type === 'pc' ? `${e.name} (${e.detail})` : e.type === 'army' ? `${e.name} — ${e.detail}` : `${e.name} (${e.detail})`;
+          const tooltip = entityLabel(e);
           if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital, off), tooltip);
           else if (e.type === 'army') addMarker(hex, armyHtml(off), tooltip);
           else addMarker(hex, charHtml(e.data.type, off), tooltip);
         });
-        const looseList = looseChars.map(c => c.name).join(', ');
+        const looseList = looseChars.map(entityLabel).join(', ');
         const looseOff = offsets[otherEntities.length % offsets.length];
-        addMarker(hex, looseCharsHtml(looseChars.length, looseOff), `Loose characters: ${looseList}`);
+        addMarker(hex, looseCharsHtml(looseChars.length, looseOff), `${t('map.looseChars')}: ${looseList}`);
       } else {
         // No loose chars — original behavior
         if (entities.length === 1) {
           const e = entities[0];
-          if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital), `${e.name} (${e.detail})`);
-          else if (e.type === 'army') addMarker(hex, armyHtml(), `${e.name} — ${e.detail}`);
-          else addMarker(hex, charHtml(e.data.type), `${e.name} (${e.detail})`);
+          if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital), entityLabel(e));
+          else if (e.type === 'army') addMarker(hex, armyHtml(), entityLabel(e));
+          else addMarker(hex, charHtml(e.data.type), entityLabel(e));
         } else {
           entities.forEach((e, i) => {
             const off = offsets[i % offsets.length];
-            if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital, off), `${e.name} (${e.detail})`);
-            else if (e.type === 'army') addMarker(hex, armyHtml(off), `${e.name} — ${e.detail}`);
-            else addMarker(hex, charHtml(e.data.type, off), `${e.name} (${e.detail})`);
+            const tooltip = entityLabel(e);
+            if (e.type === 'pc') addMarker(hex, pcHtml(e.data.isCapital, off), tooltip);
+            else if (e.type === 'army') addMarker(hex, armyHtml(off), tooltip);
+            else addMarker(hex, charHtml(e.data.type, off), tooltip);
           });
         }
       }
     }
 
+    // Encuadre inicial solo cuando cambia el mapa (nunca por hover,
+    // selección o zoom: el zoom lo manda el usuario y se respeta).
     if (hexes.length > 0) {
-      const bounds = hexes.map((hex) => toLatLng(hexToPixel(hex.q, hex.r)));
-      map.fitBounds(bounds);
+      const sig = `${hexes.length}:${hexes[0].q},${hexes[0].r}:${hexes[hexes.length - 1].q},${hexes[hexes.length - 1].r}`;
+      if (fittedKeyRef.current !== sig) {
+        const bounds = hexes.map((hex) => toLatLng(hexToPixel(hex.q, hex.r)));
+        map.fitBounds(bounds);
+        fittedKeyRef.current = sig;
+      }
     }
-  }, [hexes, selectedHex, hoveredHex, onHexClick, armies, characters, populationCentres, t]);
+  }, [hexes, selectedHex, hoveredHex, onHexClick, entitiesByHex, officialFeatures, t]);
 
   return (
     <div className="relative">
@@ -455,6 +534,63 @@ export default function HexMap({ hexes, armies = [], characters = [], population
           {t('map.hex', { q: hoveredHex.q, r: hoveredHex.r })}
         </div>
       )}
+      {pinnedHex && (() => {
+        const key = `${pinnedHex.q},${pinnedHex.r}`;
+        const hex = hexes.find((h) => h.q === pinnedHex.q && h.r === pinnedHex.r);
+        const list = entitiesByHex.get(key) || [];
+        const feats: string[] = [];
+        if (hex?.hasMajorRiver) feats.push(t('map.majorRiver'));
+        if (hex?.hasMinorRiver) feats.push(t('map.minorRiver'));
+        if (hex?.hasRoad) feats.push(t('map.road'));
+        if (hex?.hasFord) feats.push(t('map.ford'));
+        if (hex?.hasBridge) feats.push(t('map.bridge'));
+        const icon = (type: string) => type === 'pc' ? '★' : type === 'army' ? '⚔' : '●';
+        return (
+          <div className="absolute top-4 left-4 w-80 max-w-[85%] bg-gray-800 rounded-lg border border-mepbm-gold shadow-2xl text-sm flex flex-col max-h-[75%]">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-gray-700">
+              <span className="font-bold text-white truncate">
+                {t('map.hex', { q: pinnedHex.q, r: pinnedHex.r })}
+                {hex ? ` — ${terrainLabel(hex.terrain, t)}` : ''}
+              </span>
+              <button
+                onClick={() => setPinnedHex(null)}
+                title={t('ord.close')}
+                className="shrink-0 w-6 h-6 rounded bg-gray-700 text-gray-200 hover:bg-red-600 hover:text-white font-bold leading-none"
+              >
+                ×
+              </button>
+            </div>
+            <div className="overflow-y-auto px-3 py-2 space-y-1.5">
+              {feats.length > 0 && (
+                <p className="text-xs text-gray-400">{feats.join(' · ')}</p>
+              )}
+              {list.length === 0 && (
+                <p className="text-xs text-gray-500">{t('map.noData')}</p>
+              )}
+              {list.map((e, i) => (
+                <div key={i} className="bg-gray-900 rounded px-2 py-1.5 border border-gray-700">
+                  <div className="flex items-center gap-1.5">
+                    <span aria-hidden>{icon(e.type)}</span>
+                    <span className="font-semibold text-white truncate">{e.name}</span>
+                    {e.factionColor && (
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: e.factionColor }} />
+                    )}
+                  </div>
+                  {e.type === 'army' && e.detail && (
+                    <p className="text-xs text-gray-400 mt-0.5">{e.detail}</p>
+                  )}
+                  {e.type === 'pc' && e.detail && (
+                    <p className="text-xs text-gray-400 mt-0.5">[{e.detail}]</p>
+                  )}
+                  {e.faction && (
+                    <p className="text-xs text-gray-500 mt-0.5">{e.faction}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

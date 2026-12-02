@@ -1,4 +1,4 @@
-import { useLang, nationName as trNation } from '../../../i18n/lang';
+import { useLang, nationName as trNation, ordinal } from '../../../i18n/lang';
 
 
 // ═══════════════════════════════════════════
@@ -35,7 +35,7 @@ export default function StandingsTab({ allNations }: { allNations: any[] }) {
                 {rows.map((n: any, i: number) => (
                   <tr key={n.id} className="hover:bg-gray-750">
                     <td className="px-4 py-2 text-sm text-gray-400 w-12">
-                      {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}º`}
+                      {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : ordinal(i + 1, lang)}
                     </td>
                     <td className="px-4 py-2">
                       <span className="text-sm font-medium text-white flex items-center gap-2">

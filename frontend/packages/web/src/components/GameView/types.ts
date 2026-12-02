@@ -20,4 +20,4 @@ export interface AdminInfo {
 }
 
 
-export type TabType = 'nation' | 'map' | 'cities' | 'armies' | 'characters' | 'orders' | 'messages' | 'relations' | 'reports' | 'standings';
+export type TabType = 'nation' | 'map' | 'cities' | 'armies' | 'characters' | 'orders' | 'messages' | 'relations' | 'reports' | 'standings' | 'players';

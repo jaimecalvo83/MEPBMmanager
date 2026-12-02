@@ -53,11 +53,9 @@ export default function NationTab({ nation, populationCentres, armies, character
           </p>
         )}
       </div>
-      <div className="bg-gray-800 rounded-lg p-6 border border-gray-700">
-        <h3 className="text-sm font-bold text-mepbm-gold uppercase tracking-wider mb-3">{t('nation.abilities')}</h3>
-        {abilities.length === 0 ? (
-          <p className="text-sm text-gray-400">—</p>
-        ) : (
+      {abilities.length > 0 && (
+        <div className="bg-gray-800 rounded-lg p-6 border border-gray-700">
+          <h3 className="text-sm font-bold text-mepbm-gold uppercase tracking-wider mb-3">{t('nation.abilities')}</h3>
           <ul className="list-disc list-inside space-y-1">
             {abilities.map((a: any) => (
               <li key={a.id} className="text-sm text-gray-200">
@@ -65,8 +63,8 @@ export default function NationTab({ nation, populationCentres, armies, character
               </li>
             ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,0 +1,23 @@
+# Contexto: frontend/ (compose build . + packages/web/Dockerfile).
+# Solo entra código fuente; nada de dependencias, builds, secretos o snapshots.
+node_modules
+**/node_modules
+**/dist
+**/dist-ssr
+**/.vite
+.env
+.env.*
+*.log
+.git
+.vs/
+pgadmin/
+docs/
+*.md
+query.sql
+deploy.sh
+setup-dev.sh
+build.log
+# Snapshots y herramientas de digitalizado del mapa (no runtime).
+# Fuente única: backend/MEPBMmanager.Api/Data/map2950_initial.json
+*backup*.json
+digitize_*.py

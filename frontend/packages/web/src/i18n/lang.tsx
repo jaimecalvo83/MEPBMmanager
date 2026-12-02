@@ -7,4 +7,5 @@ export { LangProvider, useLang, LanguageSwitcher } from './LangContext';
 export {
   sideLabel, nationName, charTypeLabel, pcSizeLabel, fortLabel, seasonLabel,
   statusLabel, terrainLabel, difficultyLabel, roleLabel, alignmentValue, artifactType,
+  ordinal,
 } from './helpers';

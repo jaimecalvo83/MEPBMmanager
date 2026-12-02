@@ -42,6 +42,12 @@ export const authApi = {
   me: () => api.get('/auth/me'),
   updateLanguage: (language: string) =>
     api.patch('/auth/language', { language }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    api.post('/auth/change-password', { currentPassword, newPassword }),
+  forgotPassword: (email: string) =>
+    api.post('/auth/forgot-password', { email }),
+  resetPassword: (email: string, token: string, newPassword: string) =>
+    api.post('/auth/reset-password', { email, token, newPassword }),
 };
 
 export const usersApi = {
@@ -50,10 +56,11 @@ export const usersApi = {
 
 export const gamesApi = {
   list: () => api.get('/games'),
-  get: (id: string) => api.get(`/games/${id}`),
-  create: (data: { name: string; gameTypeCode?: string; playerEmails?: string[]; adminEmails?: string[] }) =>
+  create: (data: { name: string; gameTypeCode?: string; playerEmails?: string[]; adminEmails?: string[]; turnIntervalDays?: number }) =>
     api.post('/games', data),
   delete: (gameId: string) => api.delete(`/games/${gameId}`),
+  resume: (gameId: string) => api.post(`/games/${gameId}/resume`),
+  cancel: (gameId: string) => api.post(`/games/${gameId}/cancel`),
   join: (gameId: string, nationId?: string) =>
     api.post(`/games/${gameId}/join`, { nationId }),
   getNations: (gameId: string) =>
@@ -62,10 +69,12 @@ export const gamesApi = {
     api.post(`/games/${gameId}/start`),
   processTurn: (gameId: string) =>
     api.post(`/games/${gameId}/process-turn`),
-  getTurnReport: (gameId: string, turnId: string) =>
-    api.get(`/games/${gameId}/turns/${turnId}/report`, { params: { lang: orderLang() } }),
+  getTurnReport: (gameId: string, turnId: string, nationId?: string) =>
+    api.get(`/games/${gameId}/turns/${turnId}/report`, { params: { lang: orderLang(), ...(nationId ? { nationId } : {}) } }),
   getState: (gameId: string, nationId?: string) =>
     api.get(`/games/${gameId}/state`, { params: nationId ? { nationId } : undefined }),
+  getNationSnapshot: (gameId: string, nationId: string, turnId?: string) =>
+    api.get(`/games/${gameId}/nations/${nationId}/snapshot`, { params: { lang: orderLang(), ...(turnId ? { turnId } : {}) } }),
   updateNation: (gameId: string, nationId: string) =>
     api.put(`/games/${gameId}/nation`, { nationId }),
   setRelation: (gameId: string, nationId: string, targetNationId: string, level: number) =>
@@ -85,23 +94,23 @@ export const gamesApi = {
 };
 
 export const ordersApi = {
-  list: (gameId: string) =>
-    api.get(`/games/${gameId}/orders`, { params: { lang: orderLang() } }),
+  list: (gameId: string, nationId?: string) =>
+    api.get(`/games/${gameId}/orders`, { params: { lang: orderLang(), ...(nationId ? { nationId } : {}) } }),
   submit: (gameId: string, data: { characterId: string; code: number; parameters?: Record<string, unknown>; armyId?: string }) =>
     api.post(`/games/${gameId}/orders?lang=${orderLang()}`, data),
   eligible: (gameId: string, characterId: string) =>
     api.get(`/games/${gameId}/orders/eligible`, { params: { characterId, lang: orderLang() } }),
-  estimate: (gameId: string, data: { characterId: string; code: number; parameters?: Record<string, unknown>; armyId?: string; navyId?: string; afterOrder?: { code: number; parameters?: Record<string, unknown> } }) =>
-    api.post(`/games/${gameId}/orders/estimate?lang=${orderLang()}`, data),
+  estimate: (gameId: string, data: { characterId: string; code: number; parameters?: Record<string, unknown>; armyId?: string; navyId?: string; afterOrder?: { code: number; parameters?: Record<string, unknown> } }, opts?: { signal?: AbortSignal }) =>
+    api.post(`/games/${gameId}/orders/estimate?lang=${orderLang()}`, data, opts?.signal ? { signal: opts.signal } : undefined),
   cancel: (gameId: string, orderId: string) =>
     api.delete(`/games/${gameId}/orders/${orderId}?lang=${orderLang()}`),
-  validate: (gameId: string) =>
-    api.post(`/games/${gameId}/orders/validate?lang=${orderLang()}`),
+  validate: (gameId: string, nationId?: string) =>
+    api.post(`/games/${gameId}/orders/validate?lang=${orderLang()}`, null, { params: nationId ? { nationId } : undefined }),
 };
 
 export const messagesApi = {
   list: (gameId: string, page = 1) =>
-    api.get(`/games/${gameId}/messages?page=${page}`),
+    api.get(`/games/${gameId}/messages?page=${page}&lang=${orderLang()}`),
   send: (gameId: string, subject: string, content: string) =>
     api.post(`/games/${gameId}/messages`, { subject, content }),
   markRead: (gameId: string, messageId: string) =>

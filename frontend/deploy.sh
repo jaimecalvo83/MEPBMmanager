@@ -31,6 +31,23 @@ cp -r . /opt/mepbm/
 
 cd /opt/mepbm/frontend
 
+# Secrets: crear .env si no existe (nunca commitear el real; ver .env.example)
+if [ ! -f .env ]; then
+  echo "Generando .env con secretos aleatorios (revisalo antes de exponer)..."
+  gen() { openssl rand -base64 "$1" 2>/dev/null | tr -d '\n' || cat /dev/urandom | head -c "$1" | base64 | tr -d '\n'; }
+  cat > .env <<EOF
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=$(gen 24)
+POSTGRES_DB=mepbm
+JWT_SECRET=$(gen 48)
+SEED_ADMIN_EMAIL=
+SEED_ADMIN_PASSWORD=
+SEED_DEMO_USERS=false
+EOF
+  chmod 600 .env
+  echo "⚠ .env creado. Define SEED_ADMIN_EMAIL/PASSWORD para el admin inicial en BD nuevas."
+fi
+
 # Build and start services (postgres + backend .NET + web)
 echo "Building and starting services..."
 docker compose up -d --build

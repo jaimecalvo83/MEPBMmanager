@@ -1,6 +1,8 @@
 import { OrderDefinition } from '../types/orders';
 
 export const ORDER_DEFINITIONS: OrderDefinition[] = [
+  // Automática (el motor la genera para naciones inactivas; no elegible).
+  { code: 100, abbreviation: 'Hold', name: 'Hold Position', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Auto-generated hold order for inactive nations' },
   // COMMAND SKILL ORDERS
   { code: 175, abbreviation: 'ChAlleg', name: 'Change Allegiance', restrictions: ['c', 'cap'], difficulty: 'average', skillIncrease: false, description: 'Change nation allegiance between Free Peoples and Dark Servants' },
   { code: 180, abbreviation: 'UpStNat', name: 'Upgrade Relations', restrictions: ['c', 'cap'], difficulty: 'easy', skillIncrease: false, description: 'Improve relations with another nation' },
@@ -124,10 +126,10 @@ export const ORDER_DEFINITIONS: OrderDefinition[] = [
   { code: 870, abbreviation: 'MovJoin', name: 'Move Character & Join Army', restrictions: ['without'], difficulty: 'automatic', skillIncrease: false, description: 'Move character and join an army' },
 
   // MARKET ORDERS
-  { code: 310, abbreviation: 'BidCar', name: 'Bid from Caravans', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Bid on goods from caravans' },
-  { code: 315, abbreviation: 'PrchCar', name: 'Purchase from Caravans', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Purchase goods at market price' },
-  { code: 320, abbreviation: 'SellCar', name: 'Sell to Caravans', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Sell goods at market price' },
-  { code: 325, abbreviation: 'NatSell', name: 'Nation Sell to Caravans', restrictions: ['cap'], difficulty: 'automatic', skillIncrease: false, description: 'Nation-wide sell order' },
+  { code: 310, abbreviation: 'BidCar', name: 'Bid from Caravans', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Bid on goods at a specific price (max 10% of market pool)' },
+  { code: 315, abbreviation: 'PrchCar', name: 'Purchase from Caravans', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Buy goods at forecasted market price (no cap)' },
+  { code: 320, abbreviation: 'SellCar', name: 'Sell to Caravans', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Sell goods at a specific price (max 10% of market pool, any city)' },
+  { code: 325, abbreviation: 'NatSell', name: 'Nation Sell to Caravans', restrictions: ['cap'], difficulty: 'automatic', skillIncrease: false, description: 'Sell at forecasted market price (no cap, proportional from all cities)' },
 
   // MISCELLANEOUS ORDERS
   { code: 285, abbreviation: 'ReacEnc', name: 'Reaction to Encounter', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'React to an encounter' },
@@ -152,7 +154,7 @@ export const ORDER_DEFINITIONS: OrderDefinition[] = [
   { code: 945, abbreviation: 'UsHiArt', name: 'Use Hiding Artifact', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Use a hiding artifact' },
   { code: 947, abbreviation: 'NatTran', name: 'Nation Transport', restrictions: ['cap'], difficulty: 'automatic', skillIncrease: false, description: 'Transport goods nationally' },
   { code: 948, abbreviation: 'TranCar', name: 'Transport by Caravan', restrictions: ['cap'], difficulty: 'automatic', skillIncrease: false, description: 'Transport goods by caravan' },
-  { code: 960, abbreviation: 'IncrCar', name: 'Increase Caravan Prices', restrictions: ['fa', 'cap'], difficulty: 'hard', skillIncrease: false, description: 'Increase caravan prices' },
-  { code: 965, abbreviation: 'ReduCar', name: 'Reduce Caravan Prices', restrictions: ['fa', 'cap'], difficulty: 'hard', skillIncrease: false, description: 'Reduce caravan prices' },
+  { code: 960, abbreviation: 'IncrCar', name: 'Increase Caravan Prices', restrictions: ['cap'], difficulty: 'hard', skillIncrease: false, description: 'Increase buy price 1-10% on a specific product for next turn' },
+  { code: 965, abbreviation: 'ReduCar', name: 'Reduce Caravan Prices', restrictions: ['cap'], difficulty: 'hard', skillIncrease: false, description: 'Reduce buy price 1-10% on a specific product for next turn' },
   { code: 990, abbreviation: 'OneRing', name: 'The One Ring', restrictions: [], difficulty: 'automatic', skillIncrease: false, description: 'Attempt to use the One Ring' },
 ];

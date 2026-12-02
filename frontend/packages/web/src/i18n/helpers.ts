@@ -60,6 +60,8 @@ export function statusLabel(s: string | undefined, t: TFunc): string {
   switch ((s ?? '').toLowerCase()) {
     case 'active': return t('data.stActive');
     case 'setup': return t('data.stSetup');
+    case 'paused': return t('data.stPaused');
+    case 'cancelled': return t('data.stCancelled');
     case 'orders_open': return t('data.stOrdersOpen');
     case 'processing': return t('data.stProcessing');
     case 'completed': return t('data.stCompleted');
@@ -115,7 +117,15 @@ export function alignmentValue(v: string | undefined, t: TFunc): string {
 
 const NATION_ES: Record<string, string> = {
   'woodmen': 'Hombres del Bosque',
+  'the woodmen': 'Hombres del Bosque',
   'northmen': 'Hombres del Norte',
+  'arthedain': 'Arthedain',
+  'cardolan': 'Cardolan',
+  'éothraim': 'Éothraim',
+  'eothraim': 'Éothraim',
+  'haradwaith': 'Haradwaith',
+  'rhudaur': 'Rhudaur',
+  'easterlings': 'Orientales',
   'riders of rohan': 'Jinetes de Rohan',
   'dúnadan rangers': 'Montaraces Dúnedain',
   'dunadan rangers': 'Montaraces Dúnedain',
@@ -169,7 +179,22 @@ export function artifactType(t: string | undefined, lang: string): string {
 }
 
 export function roleLabel(role: string | undefined, t: TFunc): string {
-  const r = (role ?? '').toLowerCase();
-  if (r === 'test_admin' || r === 'test admin') return t('data.roleTestAdmin');
+  const r = (role ?? '').toLowerCase().replace(/_/g, ' ').trim();
+  if (r === 'test admin') return t('data.roleTestAdmin');
+  if (r === 'game admin') return t('data.roleGameAdmin');
+  if (r === 'game user') return t('data.roleGameUser');
+  if (r === 'test user') return t('data.roleTestUser');
   return role ?? '';
+}
+
+export function ordinal(n: number, lang: string): string {
+  if (lang === 'es') return `${n}.º`;
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1: return `${n}st`;
+    case 2: return `${n}nd`;
+    case 3: return `${n}rd`;
+    default: return `${n}th`;
+  }
 }

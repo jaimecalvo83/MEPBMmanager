@@ -1,0 +1,12 @@
+# Override HTTPS: nginx con 443 + redirección 80->443 (ver README "HTTPS").
+# Requiere frontend/certs/fullchain.pem y privkey.pem (gitignoreados).
+# Uso: docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+
+services:
+  web:
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./packages/web/nginx.https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro

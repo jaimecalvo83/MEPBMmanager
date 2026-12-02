@@ -24,6 +24,19 @@ function materialName(rank: number, kind: 'weapon' | 'armour', t: TFunc): string
 }
 
 
+function spareMatLabel(mat: string, t: TFunc): string {
+  switch ((mat ?? 'none').toLowerCase()) {
+    case 'mithril': return t('army.matMithril');
+    case 'steel': return t('army.matSteel');
+    case 'bronze': return t('army.matBronze');
+    case 'leather': return t('army.matLeather');
+    case 'wood': return t('army.matWood');
+    case 'none': return t('army.matNone');
+    default: return mat;
+  }
+}
+
+
 function troopLabel(key: string, t: TFunc): string {
   switch (key) {
     case 'heavyCavalry': return t('army.trHC');
@@ -148,8 +161,8 @@ export default function ArmiesTab({ armies, characters, populationCentres, hexTi
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                 <StatBox label={t('army.food')} value={`${food}${turns != null ? ` ${t('army.turnsSuffix', { n: turns })}` : ''}`} />
                 <StatBox label={t('army.wm')} value={army.warMachines ?? 0} />
-                <StatBox label={t('army.sw')} value={sparesW > 0 ? `${sparesW} ${sparesWMat}` : '—'} />
-                <StatBox label={t('army.sa')} value={sparesA > 0 ? `${sparesA} ${sparesAMat}` : '—'} />
+                <StatBox label={t('army.sw')} value={sparesW > 0 ? `${sparesW} ${spareMatLabel(sparesWMat, t)}` : '—'} />
+                <StatBox label={t('army.sa')} value={sparesA > 0 ? `${sparesA} ${spareMatLabel(sparesAMat, t)}` : '—'} />
               </div>
             </div>
 

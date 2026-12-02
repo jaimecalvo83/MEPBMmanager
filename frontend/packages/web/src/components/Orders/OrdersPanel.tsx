@@ -4,6 +4,7 @@ import { ORDER_DEFINITIONS } from '@MEPBMmanager/shared';
 import { ORDER_SCHEMAS } from './orderSchemas';
 import { OrderDropdownTip, OrderInfoTip, orderName, orderHelp } from './OrderInfoTip';
 import SearchSelect from './SearchSelect';
+import ValidationModal from './ValidationModal';
 import { useQueryClient } from 'react-query';
 import { useLang, charTypeLabel, statusLabel } from '../../i18n/lang';
 
@@ -21,6 +22,7 @@ interface Character {
 interface OrdersPanelProps {
   gameId: string;
   characters: Character[];
+  nationId?: string;
 }
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
@@ -68,11 +70,16 @@ function NumberField({ field: f, value, label, help, maxAmount, onMax, onChange 
       <FieldLabel text={label ?? f.label} required={f.required} />
       <div className="flex gap-2">
         <input
-          type="number"
-          min={f.min ?? undefined}
-          max={f.max ?? undefined}
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          autoComplete="off"
           value={typeof value === 'number' ? value : ''}
-          onChange={(e) => onChange(e.target.value === '' ? undefined : parseInt(e.target.value, 10))}
+          onChange={(e) => {
+            // Solo enteros: sin letras, sin decimales, sin signos.
+            const digits = e.target.value.replace(/[^0-9]/g, '');
+            onChange(digits === '' ? undefined : parseInt(digits, 10));
+          }}
           className="flex-1 p-2 bg-gray-700 rounded border border-gray-600"
         />
         {f.key === 'amount' && maxAmount != null && (
@@ -135,6 +142,7 @@ function FlagField({ field: f, value, onChange }: FieldProps) {
 function TextField({ field: f, value, label, help, placeholder, suggestNames, characterId, onChange }: FieldProps & {
   placeholder?: string; suggestNames?: string[] | null; characterId: string;
 }) {
+  const { t } = useLang();
   const listId = f.key === 'name' && suggestNames ? `names-${characterId}-${f.key}` : undefined;
   return (
     <div>
@@ -142,7 +150,7 @@ function TextField({ field: f, value, label, help, placeholder, suggestNames, ch
       <input
         type="text"
         value={typeof value === 'string' ? value : ''}
-        placeholder={placeholder ?? (f.kind === 'hex' ? 'Q,R' : '')}
+        placeholder={placeholder ?? (f.kind === 'hex' ? t('common.hexExample') : '')}
         onChange={(e) => onChange(e.target.value || undefined)}
         className="w-full p-2 bg-gray-700 rounded border border-gray-600"
         list={listId}
@@ -163,18 +171,26 @@ function OrderComposer({
   afterOrder,
   slotLabel,
   onSubmitted,
+  pendingOrders,
 }: {
   gameId: string;
   character: Character;
   afterOrder?: { code: number; parameters: Record<string, unknown> };
   slotLabel: string;
   onSubmitted: () => void;
+  pendingOrders?: Array<{ code: number; parameters: unknown }>;
 }) {
   const { t, lang } = useLang();
   const queryClient = useQueryClient();
   const submitOrder = useSubmitOrder(gameId);
   const [orderCode, setOrderCode] = useState<number>(0);
   const [params, setParams] = useState<Record<string, unknown>>({});
+  const [errModal, setErrModal] = useState(false);
+  const [errSnap, setErrSnap] = useState<{ code: number; params: Record<string, unknown> } | null>(null);
+
+  useEffect(() => {
+    if (submitOrder.isError) setErrModal(true);
+  }, [submitOrder.isError]);
 
   const { data: eligible, isError: eligError, error: eligErrDetail } = useEligibleOrders(gameId, character.id);
   const eligibleSet = useMemo(() => new Set((eligible ?? []).filter((e) => e.ok).map((e) => e.code)), [eligible]);
@@ -208,18 +224,46 @@ function OrderComposer({
 
   const handleSubmit = async () => {
     if (!orderCode) return;
-    await submitOrder.mutateAsync({
-      characterId: character.id,
-      code: orderCode,
-      parameters: JSON.parse(JSON.stringify(params)),
-    });
+    setErrSnap({ code: orderCode, params: JSON.parse(JSON.stringify(params)) });
+    try {
+      await submitOrder.mutateAsync({
+        characterId: character.id,
+        code: orderCode,
+        parameters: JSON.parse(JSON.stringify(params)),
+      });
+    } catch {
+      return;
+    }
     setOrderCode(0);
     setParams({});
     queryClient.invalidateQueries(['order-estimate', gameId]);
     onSubmitted();
   };
 
+  const submitErrors: string[] =
+    ((submitOrder.error as any)?.response?.data?.errors as string[] | undefined)
+    ?? (((submitOrder.error as any)?.response?.data?.error as string | undefined)
+      ? [(submitOrder.error as any).response.data.error as string]
+      : [t('ord.submitFail')]);
+  const closeErrModal = () => {
+    setErrModal(false);
+    submitOrder.reset();
+  };
+
   const schema = orderCode > 0 ? ORDER_SCHEMAS[orderCode] : undefined;
+
+  const usedProducts = useMemo(() => {
+    const products = new Set<string>();
+    for (const o of pendingOrders ?? []) {
+      if (o.code === 960 || o.code === 965) {
+        const p = parseParams(o.parameters);
+        if (p.product && typeof p.product === 'string') {
+          products.add(p.product.toLowerCase());
+        }
+      }
+    }
+    return products;
+  }, [pendingOrders]);
 
   const renderField = (f: OrderFieldSpec) => {
     const value = params[f.key];
@@ -229,8 +273,13 @@ function OrderComposer({
       case 'number':
         return <NumberField key={f.key} field={f} value={value} label={override?.label} help={override?.help}
           maxAmount={f.key === 'amount' ? estimate.data?.maxAmount : undefined} onMax={applyMax} onChange={set} />;
-      case 'select':
-        return <SelectField key={f.key} field={f} value={value} label={override?.label} help={override?.help} onChange={set} />;
+      case 'select': {
+        const filteredOptions = (orderCode === 960 || orderCode === 965) && f.key === 'product'
+          ? (f.options ?? []).filter((o) => !usedProducts.has(o.value.toLowerCase()))
+          : f.options;
+        const filteredField = { ...f, options: filteredOptions };
+        return <SelectField key={f.key} field={filteredField} value={value} label={override?.label} help={override?.help} onChange={set} />;
+      }
       case 'multiselect':
         return <MultiField key={f.key} field={f} value={value} help={override?.help} onChange={set} />;
       case 'flag':
@@ -331,12 +380,23 @@ function OrderComposer({
         >
           {submitOrder.isLoading ? t('ord.submitting') : t('ord.submit', { slot: slotLabel })}
         </button>
+        {estimate.isFetching && !estimate.isLoading && (
+          <span className="ml-3 text-xs text-gray-500">{t('ord.updating')}</span>
+        )}
         {est?.movedByFirstOrder && est.effectiveLocation && (
           <span className="ml-3 text-xs text-blue-300">{t('ord.moved', { x: est.effectiveLocation })}</span>
         )}
       </div>
-      {submitOrder.isError && (
-        <p className="text-red-400 text-sm">{(submitOrder.error as any)?.response?.data?.error || t('ord.submitFail')}</p>
+      {submitOrder.isError && errModal && (
+        <ValidationModal
+          title={t('ord.submitInvalid')}
+          items={[{
+            heading: `[${errSnap?.code ?? orderCode}] ${orderName(errSnap?.code ?? orderCode, lang)}`,
+            details: describeParams(errSnap?.params ?? {}, est?.requires, t),
+            errors: submitErrors,
+          }]}
+          onClose={closeErrModal}
+        />
       )}
     </div>
   );
@@ -350,7 +410,7 @@ function CharacterOrderCard({
 }: {
   gameId: string;
   character: Character;
-  pending: Array<{ id: string; code: number; parameters: unknown; status: string }>;
+  pending: Array<{ id: string; code: number; parameters: unknown; status: string; submittedAt?: string }>;
   onChanged: () => void;
 }) {
   const { t } = useLang();
@@ -359,6 +419,12 @@ function CharacterOrderCard({
   const afterOrder = pending.length === 1
     ? { code: pending[0].code, parameters: parseParams(pending[0].parameters) }
     : undefined;
+
+  // Orden de envío real (la 2ª depende de la 1ª): la primera no se puede
+  // quitar mientras exista la segunda.
+  const bySubmitted = [...pending].sort((a, b) =>
+    String(a.submittedAt ?? '').localeCompare(String(b.submittedAt ?? '')));
+  const firstId = bySubmitted.length > 1 ? bySubmitted[0].id : null;
 
   return (
     <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
@@ -378,6 +444,7 @@ function CharacterOrderCard({
           character={character}
           slotLabel={t('ord.slot1')}
           onSubmitted={onChanged}
+          pendingOrders={[]}
         />
       )}
 
@@ -390,6 +457,7 @@ function CharacterOrderCard({
               characterId={character.id}
               order={o}
               index={i}
+              disableCancel={o.id === firstId}
               onChanged={() => {
                 queryClient.invalidateQueries(['order-estimate', gameId]);
                 onChanged();
@@ -406,6 +474,7 @@ function CharacterOrderCard({
           afterOrder={afterOrder}
           slotLabel={t('ord.slot2')}
           onSubmitted={onChanged}
+          pendingOrders={pending.map((o) => ({ code: o.code, parameters: o.parameters }))}
         />
       )}
 
@@ -429,7 +498,11 @@ function humanParamValue(f: OrderFieldSpec, v: unknown, t: (key: 'ord.yes' | 'or
 }
 
 function describeParams(stored: Record<string, unknown>, requires: OrderFieldSpec[] | null | undefined, t: (key: 'ord.yes' | 'ord.no') => string): string {
-  if (!requires) return JSON.stringify(stored);
+  if (!requires) {
+    const entries = Object.entries(stored ?? {});
+    if (entries.length === 0) return '';
+    return entries.map(([k, v]) => `${k}: ${Array.isArray(v) ? (v as unknown[]).join(', ') : String(v)}`).join(' · ');
+  }
   const parts: string[] = [];
   for (const f of requires) {
     const v = stored[f.key];
@@ -439,11 +512,12 @@ function describeParams(stored: Record<string, unknown>, requires: OrderFieldSpe
   return parts.length > 0 ? parts.join(' · ') : JSON.stringify(stored);
 }
 
-function PendingOrderLine({ gameId, characterId, order, index, onChanged }: {
+function PendingOrderLine({ gameId, characterId, order, index, disableCancel, onChanged }: {
   gameId: string;
   characterId: string;
   order: { id: string; code: number; parameters: unknown; status: string };
   index: number;
+  disableCancel?: boolean;
   onChanged: () => void;
 }) {
   const { t } = useLang();
@@ -463,7 +537,7 @@ function PendingOrderLine({ gameId, characterId, order, index, onChanged }: {
         <span className="text-gray-400">{describeParams(stored, est.data?.requires, t)}</span>
         {order.status !== 'pending' && <span className="ml-2 text-xs text-gray-500">({statusLabel(order.status, t)})</span>}
       </span>
-      {order.status === 'pending' && (
+      {order.status === 'pending' && !disableCancel && (
         <button
           onClick={async () => {
             await cancelOrder.mutateAsync(order.id);
@@ -475,16 +549,31 @@ function PendingOrderLine({ gameId, characterId, order, index, onChanged }: {
           {t('common.cancel')}
         </button>
       )}
+      {order.status === 'pending' && disableCancel && (
+        <span title={t('ord.cancelSecondFirst')} className="text-gray-600 text-xs cursor-not-allowed">
+          {t('common.cancel')}
+        </span>
+      )}
     </div>
   );
 }
 
-export default function OrdersPanel({ gameId, characters }: OrdersPanelProps) {
+export default function OrdersPanel({ gameId, characters, nationId }: OrdersPanelProps) {
   const { t } = useLang();
   const queryClient = useQueryClient();
-  const { data: orders } = useOrders(gameId);
-  const validateOrders = useValidateOrders(gameId);
+  const { data: orders } = useOrders(gameId, nationId);
+  const validateOrders = useValidateOrders(gameId, nationId);
   const [, force] = useState(0);
+  const [valModal, setValModal] = useState(false);
+
+  const invalidResults = validateOrders.isSuccess
+    ? (((validateOrders.data as any)?.results as any[] | undefined) ?? []).filter((r: any) => !r.valid)
+    : [];
+
+  useEffect(() => {
+    if (validateOrders.isSuccess && invalidResults.length > 0) setValModal(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [validateOrders.data]);
 
   return (
     <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
@@ -499,20 +588,20 @@ export default function OrdersPanel({ gameId, characters }: OrdersPanelProps) {
         </button>
       </div>
 
-      {validateOrders.isSuccess && (
+      {validateOrders.isSuccess && invalidResults.length === 0 && (
         <div className="mb-4 text-sm">
-          {(validateOrders.data as any)?.results?.filter((r: any) => !r.valid).length > 0 ? (
-            <div className="space-y-1">
-              {((validateOrders.data as any).results as any[]).filter((r: any) => !r.valid).map((r: any) => (
-                <p key={r.orderId} className="text-red-400">
-                  {r.characterName} [{r.orderCode}]: {(r.errors as string[]).join('; ')}
-                </p>
-              ))}
-            </div>
-          ) : (
-            <p className="text-green-400">{t('ord.allValid')}</p>
-          )}
+          <p className="text-green-400">{t('ord.allValid')}</p>
         </div>
+      )}
+      {valModal && invalidResults.length > 0 && (
+        <ValidationModal
+          title={t('ord.validateInvalid', { n: invalidResults.length })}
+          items={invalidResults.map((r: any) => ({
+            heading: `${r.characterName} [${r.orderCode}]`,
+            errors: (r.errors as string[]).length > 0 ? (r.errors as string[]) : [t('ord.submitFail')],
+          }))}
+          onClose={() => setValModal(false)}
+        />
       )}
 
       {characters.length === 0 && (

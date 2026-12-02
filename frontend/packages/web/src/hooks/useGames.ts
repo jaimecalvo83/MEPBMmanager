@@ -12,7 +12,7 @@ export function useGames() {
 export function useCreateGame() {
   const queryClient = useQueryClient();
   return useMutation(
-    (payload: { name: string; gameTypeCode?: string; playerEmails?: string[]; adminEmails?: string[] }) => gamesApi.create(payload),
+    (payload: { name: string; gameTypeCode?: string; playerEmails?: string[]; adminEmails?: string[]; turnIntervalDays?: number }) => gamesApi.create(payload),
     { onSuccess: () => queryClient.invalidateQueries('games') }
   );
 }

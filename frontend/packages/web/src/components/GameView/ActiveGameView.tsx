@@ -3,10 +3,12 @@ import { useProcessTurn } from '../../hooks/useGameState';
 import HexMap from '../Map/HexMap';
 import OrdersPanel from '../Orders/OrdersPanel';
 import MessagesPanel from '../Messages/MessagesPanel';
+import ExportSnapshotButton from './ExportSnapshotButton';
 import NationPicker from '../NationPicker/NationPicker';
 import RelationsTab from './tabs/RelationsTab';
 import ReportsTab from './tabs/ReportsTab';
 import StandingsTab from './tabs/StandingsTab';
+import PlayersTab from './tabs/PlayersTab';
 import NationTab from './tabs/NationTab';
 import CitiesTab from './tabs/CitiesTab';
 import ArmiesTab from './tabs/ArmiesTab';
@@ -33,6 +35,10 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
 
   const gameId = gameState?.game?.id as string;
   const turns = gameState?.turns || [];
+  const allNations = gameState?.allNations || [];
+  // Admin sin nación propia (no tiene `nation`): exporta la primera por nombre
+  // para que el botón nunca desaparezca por falta de nación activa.
+  const exportNationId = selectedNationId || nation?.id || allNations[0]?.id;
   const canProcess = gameState?.isGameAdmin === true || isTestAdmin;
   const needsNation = !!gameState?.player && !gameState.player.nationId;
   const [showNationPicker, setShowNationPicker] = useState(false);
@@ -49,6 +55,7 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
     { key: 'relations', label: t('game.tabRelations') },
     { key: 'reports', label: `${t('game.tabReports')} (${turns.length})` },
     { key: 'standings', label: t('game.tabStandings') },
+    { key: 'players', label: t('game.tabPlayers') },
   ];
 
   // Group nations by allegiance for sidebar
@@ -143,6 +150,7 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
           </div>
           <div className="flex items-center gap-3">
             <LanguageSwitcher small />
+            <ExportSnapshotButton gameId={gameId} nationId={exportNationId} turnId={currentTurn?.id} />
             {canProcess && (
               <div className="flex items-center gap-2">
                 <button
@@ -244,6 +252,8 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
                 populationCentres={populationCentres}
                 selectedHex={selectedHex}
                 onHexClick={(q: number, r: number) => setSelectedHex({ q, r })}
+                officialFeatures={(gameState?.game?.gameTypeCode ?? '2950') === '2950'}
+                nations={gameState?.allNations || []}
               />
 
               {selectedHex && (
@@ -291,7 +301,7 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
           )}
 
           {activeTab === 'orders' && (
-            <OrdersPanel gameId={gameState?.game?.id} characters={characters} />
+            <OrdersPanel gameId={gameState?.game?.id} characters={characters} nationId={selectedNationId || nation?.id} />
           )}
 
           {activeTab === 'messages' && (
@@ -300,10 +310,12 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
 
           {activeTab === 'relations' && (
             <RelationsTab
+              gameId={gameState?.game?.id}
               nationId={selectedNationId || nation?.id}
               nationName={nation?.name}
               allNations={gameState?.allNations || []}
               relations={gameState?.relations || []}
+              canEdit={isTestAdmin || gameState?.isGameAdmin === true}
             />
           )}
 
@@ -311,11 +323,20 @@ export default function ActiveGameView({ gameState, isTestAdmin, selectedNationI
             <ReportsTab
               gameId={gameState?.game?.id}
               turns={gameState?.turns || []}
+              allNations={gameState?.allNations || []}
+              initialNationId={selectedNationId || nation?.id}
             />
           )}
 
           {activeTab === 'standings' && (
             <StandingsTab
+              allNations={gameState?.allNations || []}
+            />
+          )}
+
+          {activeTab === 'players' && (
+            <PlayersTab
+              gameId={gameState?.game?.id}
               allNations={gameState?.allNations || []}
             />
           )}

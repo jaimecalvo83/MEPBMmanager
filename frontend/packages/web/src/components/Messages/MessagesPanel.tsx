@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useMessages, useSendMessage, useMarkRead } from '../../hooks/useMessages';
+import { useMessages, useSendMessage, useMarkRead, messagesPageCount } from '../../hooks/useMessages';
 import { useLang } from '../../i18n/lang';
 
 interface MessagesPanelProps {
@@ -8,7 +8,10 @@ interface MessagesPanelProps {
 
 export default function MessagesPanel({ gameId }: MessagesPanelProps) {
   const { t, lang } = useLang();
-  const { data: messages, isLoading } = useMessages(gameId);
+  const [page, setPage] = useState(1);
+  const { data, isLoading } = useMessages(gameId, page);
+  const messages = data?.messages;
+  const pageCount = messagesPageCount(data?.total ?? 0);
   const sendMessage = useSendMessage(gameId);
   const markRead = useMarkRead(gameId);
   const [showCompose, setShowCompose] = useState(false);
@@ -113,6 +116,25 @@ export default function MessagesPanel({ gameId }: MessagesPanelProps) {
           ))
         )}
       </div>
+      {pageCount > 1 && (
+        <div className="flex justify-between items-center mt-3 text-sm">
+          <button
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page <= 1}
+            className="px-3 py-1 bg-gray-700 text-gray-300 rounded hover:bg-gray-600 transition disabled:opacity-50"
+          >
+            {t('msg.prev')}
+          </button>
+          <span className="text-gray-400">{t('msg.pageOf', { p: page, t: pageCount })}</span>
+          <button
+            onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+            disabled={page >= pageCount}
+            className="px-3 py-1 bg-gray-700 text-gray-300 rounded hover:bg-gray-600 transition disabled:opacity-50"
+          >
+            {t('msg.next')}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

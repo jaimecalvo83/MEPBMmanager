@@ -12,6 +12,7 @@ export interface GameSummary {
   currentTurn: number;
   playerCount: number;
   isPlayer: boolean;
+  isGameAdmin: boolean;
 }
 
 export interface GameState {
@@ -20,6 +21,7 @@ export interface GameState {
     name: string;
     gameTypeCode: string;
     status: string;
+    startedAt: string | null;
     currentTurn: number;
     maxTurns: number;
     turnIntervalDays: number;
@@ -173,6 +175,7 @@ export interface OrderListItem {
   code: number;
   parameters: Record<string, unknown>;
   status: string;
+  submittedAt?: string;
   character: {
     id: string;
     name: string;

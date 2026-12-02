@@ -36,13 +36,14 @@ export default function SetupView({
   const visibleParticipants = shouldSeeAll ? allParticipants : confirmedParticipants;
   const otherPlayers = playersData?.players?.filter((p: PlayerInfo) => p.userId !== currentUserId) || [];
 
-  const getRole = (playerUserId: string): string => {
+  const getRoleKey = (playerUserId: string): 'both' | 'admin' | 'player' => {
     const isAdmin = adminUserIds.has(playerUserId);
     const isP = playerUserIds.has(playerUserId);
-    if (isAdmin && isP) return t('setup.roleBoth');
-    if (isAdmin) return t('setup.roleAdmin');
-    return t('setup.rolePlayer');
+    if (isAdmin && isP) return 'both';
+    if (isAdmin) return 'admin';
+    return 'player';
   };
+  const roleLabelKey = { both: 'setup.roleBoth', admin: 'setup.roleAdmin', player: 'setup.rolePlayer' } as const;
 
   const pendingAdmins = adminsData?.admins?.filter((a: AdminInfo) => !a.isReady) || [];
   const pendingPlayers = playersData?.players?.filter((p: PlayerInfo) => !p.isReady) || [];
@@ -74,6 +75,11 @@ export default function SetupView({
                 {t('setup.brackets')}
               </p>
             )}
+            {gameState?.game?.gameTypeCode === 'DUO' && (
+              <p className="text-gray-400 mb-3 text-sm">
+                {t('setup.bracketsDuo')}
+              </p>
+            )}
             <button
               onClick={() => startGameMutation.mutate()}
               disabled={!canStart || startGameMutation.isLoading}
@@ -98,7 +104,7 @@ export default function SetupView({
                   type="email"
                   value={newPlayerEmail}
                   onChange={(e) => setNewPlayerEmail(e.target.value)}
-                  placeholder="player@email.com"
+                  placeholder={t('common.emailExample')}
                   className="w-full p-3 bg-gray-700 rounded border border-gray-600 focus:border-mepbm-gold focus:outline-none"
                   onKeyDown={(e) => e.key === 'Enter' && handleAddPlayer()}
                 />
@@ -194,7 +200,7 @@ export default function SetupView({
             </thead>
             <tbody className="divide-y divide-gray-700">
               {visibleParticipants.map((participant: any) => {
-                const role = getRole(participant.userId);
+                const roleKey = getRoleKey(participant.userId);
                 return (
                   <tr key={participant.id}>
                     <td className="px-4 py-3">
@@ -203,10 +209,10 @@ export default function SetupView({
                     </td>
                     <td className="px-4 py-3">
                       <span className={`text-xs px-2 py-1 rounded ${
-                        role === 'Admin' ? 'bg-purple-600 text-white' :
-                        role === 'Player + Admin' ? 'bg-blue-600 text-white' :
+                        roleKey === 'admin' ? 'bg-purple-600 text-white' :
+                        roleKey === 'both' ? 'bg-blue-600 text-white' :
                         'bg-gray-600 text-white'
-                      }`}>{role}</span>
+                      }`}>{t(roleLabelKey[roleKey])}</span>
                     </td>
                     <td className="px-4 py-3">
                       <span className={`text-xs px-2 py-1 rounded ${participant.isReady ? 'bg-green-600 text-white' : 'bg-yellow-600 text-white'}`}>

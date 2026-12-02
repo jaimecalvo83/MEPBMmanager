@@ -1,3 +1,5 @@
+import { useMutation, useQueryClient } from 'react-query';
+import { gamesApi } from '../../../api/client';
 import { useLang, sideLabel, nationName as trNation, type TFunc } from '../../../i18n/lang';
 
 
@@ -27,13 +29,21 @@ function relationBadge(level: number, t: TFunc) {
 }
 
 
-export default function RelationsTab({ nationId, nationName, allNations, relations }: {
+export default function RelationsTab({ gameId, nationId, nationName, allNations, relations, canEdit }: {
+  gameId: string;
   nationId?: string;
   nationName?: string;
   allNations: any[];
   relations: any[];
+  canEdit?: boolean;
 }) {
   const { t, lang } = useLang();
+  const queryClient = useQueryClient();
+  const setRelation = useMutation(
+    ({ targetNationId, level }: { targetNationId: string; level: number }) =>
+      gamesApi.setRelation(gameId, nationId!, targetNationId, level),
+    { onSuccess: () => queryClient.invalidateQueries(['game']) }
+  );
 
   if (!nationId) {
     return <div className="text-gray-400">{t('rel.selectNation')}</div>;
@@ -47,7 +57,7 @@ export default function RelationsTab({ nationId, nationName, allNations, relatio
     <div className="space-y-4">
       <div className="bg-gray-800 rounded-lg p-4 border border-gray-700 text-sm text-gray-300">
         {t('rel.introA')}<span className="font-bold text-white">{trNation(nationName, lang)}</span>{t('rel.introB')}
-        {' '}{t('rel.viaOrders')}
+        {' '}{canEdit ? t('rel.directAdmin') : t('rel.viaOrders')}
       </div>
       <div className="bg-gray-800 rounded-lg border border-gray-700 overflow-hidden">
         <table className="w-full">
@@ -70,7 +80,21 @@ export default function RelationsTab({ nationId, nationName, allNations, relatio
                     </span>
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-300">{sideLabel(n.allegiance, t)}</td>
-                  <td className="px-4 py-3 text-sm">{relationBadge(level, t)}</td>
+                  <td className="px-4 py-3 text-sm">{canEdit ? (
+                    <select
+                      value={level}
+                      disabled={setRelation.isLoading}
+                      onChange={(e) => setRelation.mutate({ targetNationId: n.id, level: Number(e.target.value) })}
+                      className="bg-gray-700 rounded border border-gray-600 text-sm px-2 py-1 focus:border-mepbm-gold focus:outline-none disabled:opacity-50"
+                    >
+                      {(level < -2 || level > 2) && (
+                        <option key="raw" value={level}>{t('rel.currentValue', { v: level })}</option>
+                      )}
+                      {relLevels(t).map((l) => (
+                        <option key={l.value} value={l.value}>{l.label} ({l.value})</option>
+                      ))}
+                    </select>
+                  ) : relationBadge(level, t)}</td>
                 </tr>
               );
             })}

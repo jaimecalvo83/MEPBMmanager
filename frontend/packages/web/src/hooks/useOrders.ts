@@ -3,9 +3,9 @@ import { ordersApi } from '../api/client';
 import { useLang } from '../i18n/lang';
 import type { OrderListItem } from '../types';
 
-export function useOrders(gameId: string) {
-  return useQuery<OrderListItem[]>(['orders', gameId], async () => {
-    const { data } = await ordersApi.list(gameId);
+export function useOrders(gameId: string, nationId?: string) {
+  return useQuery<OrderListItem[]>(['orders', gameId, nationId ?? ''], async () => {
+    const { data } = await ordersApi.list(gameId, nationId);
     return data.orders;
   });
 }
@@ -27,8 +27,8 @@ export function useCancelOrder(gameId: string) {
   );
 }
 
-export function useValidateOrders(gameId: string) {
-  return useMutation(() => ordersApi.validate(gameId));
+export function useValidateOrders(gameId: string, nationId?: string) {
+  return useMutation(() => ordersApi.validate(gameId, nationId));
 }
 
 export interface EligibleOrder {
@@ -89,15 +89,16 @@ export function useOrderEstimate(
   const { lang } = useLang();
   return useQuery<OrderEstimate>(
     ['order-estimate', gameId, characterId, code, paramsKey, afterKey, lang],
-    async () => {
+    // Con signal de react-query: al desmontar o dejar de observarse la clave,
+    // la petición en vuelo se aborta y nunca pinta un estimate obsoleto.
+    (context: any) => {
       const payload = buildPayload();
-      if (!payload) throw new Error('No payload');
-      const { data } = await ordersApi.estimate(gameId, {
+      if (!payload) return Promise.reject(new Error('No payload'));
+      return ordersApi.estimate(gameId, {
         characterId: characterId!,
         code,
         ...payload,
-      });
-      return data;
+      }, { signal: context?.signal }).then(({ data }) => data as OrderEstimate);
     },
     { enabled: !!gameId && !!characterId && code > 0 && !!paramsKey && ready, retry: false, staleTime: 30000 }
   );

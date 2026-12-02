@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useAuthStore } from '../../stores/authStore';
+import { useAuthStore, isTestAdmin as checkTestAdmin } from '../../stores/authStore';
 import { useGameState } from '../../hooks/useGameState';
 import { gamesApi } from '../../api/client';
 import { useQuery, useMutation, useQueryClient } from 'react-query';
@@ -23,12 +23,18 @@ export default function GameView() {
   const [activeTab, setActiveTab] = useState<TabType>('nation');
   const [selectedNationId, setSelectedNationId] = useState<string | undefined>(undefined);
 
-  const isTestAdmin = user?.roleId === 'test_admin' || user?.role === 'test_admin' || user?.role === 'Test Admin';
+  const isTestAdmin = checkTestAdmin(user);
 
   // Fetch game state (with optional nation switching)
   const { data: gameState, isLoading } = useGameState(id!, selectedNationId);
   const gameStatus = gameState?.game?.status;
-  const isSetup = gameStatus === 'setup';
+  // Pausa antes de arrancar: se sigue gestionando como setup.
+  const isSetup = gameStatus === 'setup' || (gameStatus === 'paused' && !gameState?.game?.startedAt);
+  const lifecycleNotice =
+    gameStatus === 'paused' ? t('game.pausedNotice')
+    : gameStatus === 'cancelled' ? t('game.cancelledNotice')
+    : gameStatus === 'completed' ? t('game.completedNotice')
+    : null;
 
   // ── Setup queries (only for setup phase) ──
   const { data: playersData } = useQuery(
@@ -130,7 +136,14 @@ export default function GameView() {
 
   // ── SETUP VIEW ──
   if (isSetup) {
-    return <SetupView
+    return (
+      <>
+        {lifecycleNotice && (
+          <div className="bg-orange-900/60 border-b border-orange-700 px-6 py-2 text-center text-sm text-orange-200">
+            {lifecycleNotice}
+          </div>
+        )}
+        <SetupView
       gameState={gameState!}
       playersData={playersData}
       adminsData={adminsData}
@@ -150,11 +163,20 @@ export default function GameView() {
       startGameMutation={startGameMutation}
       acceptAdminMutation={acceptAdminMutation}
       navigate={navigate}
-    />;
+    />
+      </>
+    );
   }
 
   // ── ACTIVE GAME VIEW ──
-  return <ActiveGameView
+  return (
+    <>
+      {lifecycleNotice && (
+        <div className="bg-orange-900/60 border-b border-orange-700 px-6 py-2 text-center text-sm text-orange-200">
+          {lifecycleNotice}
+        </div>
+      )}
+      <ActiveGameView
     gameState={gameState!}
     isTestAdmin={isTestAdmin}
     selectedNationId={selectedNationId}
@@ -164,5 +186,7 @@ export default function GameView() {
     activeTab={activeTab}
     setActiveTab={setActiveTab}
     navigate={navigate}
-  />;
+  />
+    </>
+  );
 }

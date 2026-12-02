@@ -34,6 +34,11 @@ export function LangProvider({ children }: { children: ReactNode }) {
     }
   }, [user?.id]);
 
+  // El lang del documento sigue al idioma (index.html trae en de serie).
+  useEffect(() => {
+    try { document.documentElement.lang = lang; } catch {}
+  }, [lang]);
+
   const setLang = (l: Lang) => {
     setLangState(l);
     try { localStorage.setItem('mepbm-lang', l); } catch {}

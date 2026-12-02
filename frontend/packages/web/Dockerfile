@@ -4,9 +4,10 @@ WORKDIR /app
 
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/web/package.json ./packages/web/
-COPY package.json ./
+COPY package.json package-lock.json ./
 
-RUN npm install
+# ci (no install): build reproducible desde package-lock.json.
+RUN npm ci
 
 COPY packages/shared/ ./packages/shared/
 COPY packages/web/ ./packages/web/

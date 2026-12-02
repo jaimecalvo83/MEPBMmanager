@@ -2,11 +2,23 @@ import { useQuery, useMutation, useQueryClient } from 'react-query';
 import { messagesApi } from '../api/client';
 import type { MessageItem } from '../types';
 
-export function useMessages(gameId: string) {
-  return useQuery<MessageItem[]>(['messages', gameId], async () => {
-    const { data } = await messagesApi.list(gameId);
-    return data.messages;
-  });
+export interface MessagesPage {
+  messages: MessageItem[];
+  total: number;
+  page: number;
+}
+
+const PAGE_SIZE = 50;
+
+export function useMessages(gameId: string, page = 1) {
+  return useQuery<MessagesPage>(['messages', gameId, page], async () => {
+    const { data } = await messagesApi.list(gameId, page);
+    return data as MessagesPage;
+  }, { keepPreviousData: true });
+}
+
+export function messagesPageCount(total: number): number {
+  return Math.max(1, Math.ceil(total / PAGE_SIZE));
 }
 
 export function useSendMessage(gameId: string) {
