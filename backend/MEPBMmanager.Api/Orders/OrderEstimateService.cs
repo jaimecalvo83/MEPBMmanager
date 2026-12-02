@@ -22,7 +22,7 @@ public sealed partial class OrderEstimateService
         _db = db;
     }
 
-    private static readonly HashSet<int> MoveCodes = new() { 810, 820, 830, 850, 860, 870, 825 };
+    internal static readonly HashSet<int> MoveCodes = new() { 810, 820, 830, 850, 860, 870, 825 };
 
     private static readonly (string Short, string Full)[] TroopCodes =
     {
@@ -62,7 +62,7 @@ public sealed partial class OrderEstimateService
         var def = OrderDefinitions.Orders.FirstOrDefault(o => o.Code == req.Code);
         if (def == null) throw new OrderRequestException(400, OrderTexts.Get(lang, "err.invalid-order-code"));
 
-        var parameters = ParseEstimateParams(req.Parameters);
+        var parameters = ParseEstimateParams(NormalizeParams(req.Parameters, req.ArmyId, ch.ArmyId));
         string? afterDest = null;
         if (req.AfterOrder != null && MoveCodes.Contains(req.AfterOrder.Code))
         {
@@ -116,16 +116,27 @@ public sealed partial class OrderEstimateService
             .FirstOrDefaultAsync(c => c.Id == characterId && c.NationId == nationId);
         if (ch == null) throw new OrderRequestException(404, OrderTexts.Get(lang, "err.character-not-found"));
 
-        var nation = await _db.Nations
-            .Include(n => n.Armies).Include(n => n.Navies).Include(n => n.PopulationCentres)
-            .FirstOrDefaultAsync(n => n.Id == nationId);
-        var commandsNavy = nation?.Navies.Any(v => v.CommanderId == ch.Id) == true;
+        var game = await _db.Games
+            .AsSplitQuery()
+            .Include(g => g.Nations).ThenInclude(n => n.Characters)
+            .Include(g => g.Nations).ThenInclude(n => n.Armies)
+            .Include(g => g.Nations).ThenInclude(n => n.Navies)
+            .Include(g => g.Nations).ThenInclude(n => n.PopulationCentres)
+            .Include(g => g.Nations).ThenInclude(n => n.Relations)
+            .FirstOrDefaultAsync(g => g.Id == gameId);
+        if (game == null) throw new OrderRequestException(404, OrderTexts.Get(lang, "err.game-not-found"));
+        var nation = game.Nations.FirstOrDefault(n => n.Id == nationId);
+        if (nation == null) throw new OrderRequestException(404, OrderTexts.Get(lang, "err.nation-not-found"));
+        var commandsNavy = nation.Navies.Any(v => v.CommanderId == ch.Id);
 
-        var list = OrderDefinitions.Orders.Select(d =>
+        var list = new List<object>();
+        foreach (var d in OrderDefinitions.Orders)
         {
             var (ok, reason) = CheckEligible(ch, d, nation, commandsNavy, lang);
-            return new { code = d.Code, ok, reason };
-        }).ToList();
+            if (ok)
+                (ok, reason) = await CheckFillableAsync(ch, d, game, nation, lang);
+            list.Add(new { code = d.Code, ok, reason });
+        }
         return new { eligible = list };
     }
 }

@@ -283,12 +283,22 @@ public class MovementResolver
     }
 
     // Tormentas en mar abierto (water/ocean): 4% por hex, se pierde 1 buque
-    // (transporte antes que guerra). NO_STORMS (blind/corsairs) inmunes.
+    // (transporte antes que guerra). Inmunes: NO_STORMS (blind/corsairs) y
+    // comandante con Staff of Storms (19), Gaergil (40) o Amulet of Sea
+    // Mastery (120) en mano.
     // Simplificación documentada: solo al mover, sin perderse ni daños parciales.
+    private static readonly HashSet<int> StormWardArtifacts = new() { 19, 40, 120 };
+
     private int ApplyStorms(Navy navy, Game game, List<HexTile> hexes, List<string> path)
     {
         var nationName = game.Nations.FirstOrDefault(n => n.Id == navy.NationId)?.Name;
         if (NationAbilities.HasForNation(nationName, "NO_STORMS"))
+            return 0;
+        var commander = string.IsNullOrEmpty(navy.CommanderId) ? null
+            : game.Nations.SelectMany(n => n.Characters).FirstOrDefault(c => c.Id == navy.CommanderId);
+        if (commander?.Artifacts.Any(a => a.HeldByCharacterId == commander.Id
+            && ArtifactCatalog2950.Find(a.Name) is { } entry
+            && StormWardArtifacts.Contains(entry.Id)) == true)
             return 0;
         int lost = 0;
         foreach (var loc in path)

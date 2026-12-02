@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using MEPBMmanager.Api.Auth;
 using MEPBMmanager.Api.Services;
 using MEPBMmanager.Domain.Constants;
 using MEPBMmanager.Domain.Entities;
@@ -28,12 +29,11 @@ public class GamesController : ControllerBase
     [Authorize]
     public async Task<IActionResult> List()
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "game_user";
+        var userId = User.GetUserId();
 
         IQueryable<Game> query = _db.Games;
 
-        if (userRole == "test_admin")
+        if (User.IsTestAdmin())
         {
             // test_admin sees everything
         }
@@ -71,8 +71,7 @@ public class GamesController : ControllerBase
     [Authorize]
     public async Task<IActionResult> Delete(string id)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "game_user";
+        var userId = User.GetUserId();
 
         var game = await _db.Games
             .Include(g => g.GameAdmins)
@@ -83,43 +82,146 @@ public class GamesController : ControllerBase
         // Only game admin can delete (creator is always a game admin)
         var isGameAdmin = game.GameAdmins.Any(ga => ga.UserId == userId);
 
-        if (!isGameAdmin && userRole != "test_admin")
+        if (!isGameAdmin && !User.IsTestAdmin())
             return BadRequest(new { error = "Only game admin can delete" });
 
-        // Only allow deletion if game is in setup phase
-        if (game.Status != "setup")
-            return BadRequest(new { error = "Cannot delete game that has started" });
+        // Only allow deletion if game never started (setup), was cancelled or already completed
+        if (game.Status != "setup" && game.Status != "cancelled" && game.Status != "completed")
+            return BadRequest(new { error = "Only setup, cancelled or completed games can be deleted" });
 
-        // Delete all related entities first (foreign key constraints)
+        // Delete all related entities first (foreign key constraints).
+        // Orden: dependientes de personaje/turno primero, luego personajes,
+        // luego naciones (los Players referencian NationId, van antes).
         var nationIds = await _db.Nations.Where(n => n.GameId == id).Select(n => n.Id).ToListAsync();
+        var turnIds = await _db.Turns.Where(t => t.GameId == id).Select(t => t.Id).ToListAsync();
+        var characterIds = await _db.Characters.Where(c => nationIds.Contains(c.NationId)).Select(c => c.Id).ToListAsync();
 
-        // Delete child entities of Nations
-        foreach (var nationId in nationIds)
-        {
-            _db.Characters.RemoveRange(await _db.Characters.Where(c => c.NationId == nationId).ToListAsync());
-            _db.Armies.RemoveRange(await _db.Armies.Where(a => a.NationId == nationId).ToListAsync());
-            _db.Navies.RemoveRange(await _db.Navies.Where(n => n.NationId == nationId).ToListAsync());
-            _db.PopulationCentres.RemoveRange(await _db.PopulationCentres.Where(p => p.NationId == nationId).ToListAsync());
-            _db.NationRelations.RemoveRange(await _db.NationRelations.Where(nr => nr.NationId == nationId).ToListAsync());
-        }
+        _db.Guards.RemoveRange(await _db.Guards.Where(g => characterIds.Contains(g.CharacterId)).ToListAsync());
+        _db.Spells.RemoveRange(await _db.Spells.Where(s => characterIds.Contains(s.CharacterId)).ToListAsync());
+        _db.Artifacts.RemoveRange(await _db.Artifacts.Where(a => a.NationId != null && nationIds.Contains(a.NationId)).ToListAsync());
+        _db.Artifacts.RemoveRange(await _db.Artifacts.Where(a => a.HeldByCharacterId != null && characterIds.Contains(a.HeldByCharacterId)).ToListAsync());
+        _db.Orders.RemoveRange(await _db.Orders.Where(o => o.GameId == id).ToListAsync());
+        _db.Encounters.RemoveRange(await _db.Encounters.Where(e => e.GameId == id).ToListAsync());
+        _db.Messages.RemoveRange(await _db.Messages.Where(m => m.GameId == id).ToListAsync());
+        _db.GameEvents.RemoveRange(await _db.GameEvents.Where(ge => ge.GameId == id).ToListAsync());
+        _db.TurnResults.RemoveRange(await _db.TurnResults.Where(tr => turnIds.Contains(tr.TurnId)).ToListAsync());
+        _db.Turns.RemoveRange(await _db.Turns.Where(t => t.GameId == id).ToListAsync());
+        _db.MarketPrices.RemoveRange(await _db.MarketPrices.Where(mp => mp.GameId == id).ToListAsync());
+        _db.HexTiles.RemoveRange(await _db.HexTiles.Where(h => h.GameId == id).ToListAsync());
+        _db.Companies.RemoveRange(await _db.Companies.Where(c => nationIds.Contains(c.NationId)).ToListAsync());
+
+        // Los Players apuntan a NationId: borrarlos antes que las naciones.
+        _db.Players.RemoveRange(await _db.Players.Where(p => p.GameId == id).ToListAsync());
+
+        _db.Characters.RemoveRange(await _db.Characters.Where(c => nationIds.Contains(c.NationId)).ToListAsync());
+        _db.Armies.RemoveRange(await _db.Armies.Where(a => nationIds.Contains(a.NationId)).ToListAsync());
+        _db.Navies.RemoveRange(await _db.Navies.Where(n => nationIds.Contains(n.NationId)).ToListAsync());
+        _db.PopulationCentres.RemoveRange(await _db.PopulationCentres.Where(p => nationIds.Contains(p.NationId)).ToListAsync());
+        _db.NationRelations.RemoveRange(await _db.NationRelations.Where(nr => nationIds.Contains(nr.NationId) || nationIds.Contains(nr.TargetNationId)).ToListAsync());
         _db.Nations.RemoveRange(await _db.Nations.Where(n => n.GameId == id).ToListAsync());
 
         // Delete game-level entities
-        _db.Players.RemoveRange(await _db.Players.Where(p => p.GameId == id).ToListAsync());
         _db.GameAdmins.RemoveRange(await _db.GameAdmins.Where(ga => ga.GameId == id).ToListAsync());
-        _db.Turns.RemoveRange(await _db.Turns.Where(t => t.GameId == id).ToListAsync());
-        _db.HexTiles.RemoveRange(await _db.HexTiles.Where(h => h.GameId == id).ToListAsync());
-        _db.Messages.RemoveRange(await _db.Messages.Where(m => m.GameId == id).ToListAsync());
-        _db.Orders.RemoveRange(await _db.Orders.Where(o => o.GameId == id).ToListAsync());
-        _db.Encounters.RemoveRange(await _db.Encounters.Where(e => e.GameId == id).ToListAsync());
-        _db.GameEvents.RemoveRange(await _db.GameEvents.Where(ge => ge.GameId == id).ToListAsync());
-        _db.MarketPrices.RemoveRange(await _db.MarketPrices.Where(mp => mp.GameId == id).ToListAsync());
 
         // Finally delete the game
         _db.Games.Remove(game);
         await _db.SaveChangesAsync();
 
         return Ok(new { message = "Game deleted successfully" });
+    }
+
+    // ── Reanudación/cancelación (solo game admin). La pausa se eliminó:
+    // ya no se puede pausar desde la API; Resume queda como salida para
+    // partidas que ya estuvieran en pausa, y Cancel sigue siendo solo admin.
+    [HttpPost("{id}/resume")]
+    [Authorize]
+    public async Task<IActionResult> Resume(string id)
+    {
+        var userId = User.GetUserId();
+        var game = await _db.Games.FirstOrDefaultAsync(g => g.Id == id);
+        if (game == null)
+            return NotFound(new { error = "Game not found" });
+
+        if (!await _db.GameAdmins.AnyAsync(ga => ga.GameId == id && ga.UserId == userId) && !User.IsTestAdmin())
+            return Forbid();
+
+        if (game.Status != "paused")
+            return BadRequest(new { error = "Only paused games can be resumed" });
+
+        var pausedFor = game.PausedAtUtc == null ? TimeSpan.Zero : DateTime.UtcNow - game.PausedAtUtc.Value;
+        game.Status = game.StartedAt == null ? "setup" : "active";
+        game.PausedAtUtc = null;
+        if (pausedFor > TimeSpan.Zero)
+        {
+            // Los plazos no corren en pausa: se desplazan por el tiempo pausado.
+            if (game.SetupDeadlineUtc != null)
+                game.SetupDeadlineUtc = game.SetupDeadlineUtc.Value.Add(pausedFor);
+            var openTurn = await _db.Turns
+                .Where(t => t.GameId == id && t.Status == "orders_open")
+                .OrderByDescending(t => t.Number).FirstOrDefaultAsync();
+            if (openTurn != null)
+                openTurn.Deadline = openTurn.Deadline.Add(pausedFor);
+        }
+        await _db.SaveChangesAsync();
+        await NotifyGameLifecycleAsync(id, EmailTemplates.GameResumed);
+
+        return Ok(new { message = "Game resumed", status = game.Status });
+    }
+
+    [HttpPost("{id}/cancel")]
+    [Authorize]
+    public async Task<IActionResult> Cancel(string id)
+    {
+        var userId = User.GetUserId();
+        var game = await _db.Games.FirstOrDefaultAsync(g => g.Id == id);
+        if (game == null)
+            return NotFound(new { error = "Game not found" });
+
+        if (!await _db.GameAdmins.AnyAsync(ga => ga.GameId == id && ga.UserId == userId) && !User.IsTestAdmin())
+            return Forbid();
+
+        if (game.Status != "setup" && game.Status != "active" && game.Status != "paused")
+            return BadRequest(new { error = "Only setup, active or paused games can be cancelled" });
+
+        game.Status = "cancelled";
+        game.PausedAtUtc = null;
+        await _db.SaveChangesAsync();
+        await NotifyGameLifecycleAsync(id, EmailTemplates.GameCancelled);
+
+        return Ok(new { message = "Game cancelled", status = game.Status });
+    }
+
+    // Aviso de ciclo de vida a jugadores y admins (cada uno en su idioma).
+    private async Task NotifyGameLifecycleAsync(
+        string gameId,
+        Func<string, string, string, string, (string Subject, string Html)> template)
+    {
+        try
+        {
+            var game = await _db.Games.AsNoTracking().FirstOrDefaultAsync(g => g.Id == gameId);
+            if (game == null) return;
+            var appUrl = _cfg["AppUrl"] ?? "http://localhost:5173";
+            var sentTo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var players = await _db.Players.Include(p => p.User).Where(p => p.GameId == gameId).ToListAsync();
+            foreach (var player in players)
+            {
+                var address = player.User?.Email ?? player.Email;
+                if (string.IsNullOrWhiteSpace(address) || !sentTo.Add(address)) continue;
+                var lang = string.IsNullOrWhiteSpace(player.User?.PreferredLanguage) ? "en" : player.User!.PreferredLanguage;
+                var (subject, html) = template(game.Name, appUrl, gameId, lang);
+                await _email.SendAsync(address, subject, html);
+            }
+            var admins = await _db.GameAdmins.Include(ga => ga.User).Where(ga => ga.GameId == gameId).ToListAsync();
+            foreach (var admin in admins)
+            {
+                var address = admin.User?.Email;
+                if (string.IsNullOrWhiteSpace(address) || !sentTo.Add(address)) continue;
+                var lang = string.IsNullOrWhiteSpace(admin.User?.PreferredLanguage) ? "en" : admin.User!.PreferredLanguage;
+                var (subject, html) = template(game.Name, appUrl, gameId, lang);
+                await _email.SendAsync(address, subject, html);
+            }
+        }
+        catch { /* el aviso no debe tumbar la operación */ }
     }
 
     [HttpPost]
@@ -131,10 +233,12 @@ public class GamesController : ControllerBase
 
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
 
+        // Módulos jugables: 2950 real y DUO (pruebas 2P). Sin fallback silencioso.
         var code = string.IsNullOrWhiteSpace(request.GameTypeCode) ? "2950" : request.GameTypeCode;
+        if (code != "2950" && code != "DUO")
+            return BadRequest(new { error = "Only the 2950 and DUO modules are enabled for now" });
 
-        var gameType = await _db.GameTypes.FirstOrDefaultAsync(g => g.Code == code)
-                       ?? await _db.GameTypes.FirstOrDefaultAsync(g => g.Code == "2950");
+        var gameType = await _db.GameTypes.FirstOrDefaultAsync(g => g.Code == code);
         if (gameType == null)
             return BadRequest(new { error = "Unknown game type" });
 
@@ -163,13 +267,18 @@ public class GamesController : ControllerBase
         if (adminEmails.Count < 1)
             return BadRequest(new { error = "Must invite at least 1 admin." });
 
+        var interval = request.TurnIntervalDays ?? 14;
+        if (!GameScheduling.IsValidTurnInterval(interval))
+            return BadRequest(new { error = "TurnIntervalDays must be 1, 7 or 14" });
+
         var game = new Game
         {
             Id = Guid.NewGuid().ToString(),
             Name = request.Name,
             GameTypeId = gameType.Id,
             MaxTurns = request.MaxTurns ?? 200,
-            TurnIntervalDays = request.TurnIntervalDays ?? 14
+            TurnIntervalDays = interval,
+            SetupDeadlineUtc = GameScheduling.SetupDeadlineUtc(DateTime.UtcNow)
         };
         _db.Games.Add(game);
 
@@ -207,24 +316,38 @@ public class GamesController : ControllerBase
             }
         }
 
-        // Probable players (email not in DB)
+        // Invitados aún no registrados: User placeholder en la misma transacción
+        // (evita violar FK_Players_Users_UserId). Al registrarse con ese email
+        // reclaman la cuenta y la invitación ya queda enlazada, incluido admin.
+        var placeholderUsers = new List<User>();
+        var inviteLang = User.FindFirstValue("preferred_language") ?? "en";
         foreach (var newEmail in playerEmails.Select(e => e.Trim().ToLower()).Distinct())
         {
-            var userExists = await _db.Users.AnyAsync(u => u.Email == newEmail);
-            if (userExists) continue;
+            if (invitedUsers.Any(u => u.Email == newEmail)) continue;
 
-            var alreadyInvited = invitedUsers.Any(u => u.Email == newEmail);
-            if (alreadyInvited) continue;
+            var placeholder = await PlaceholderUsers.EnsurePlaceholderAsync(_db, newEmail, inviteLang);
+            if (placeholderUsers.Any(u => u.Id == placeholder.Id)) continue;
+            placeholderUsers.Add(placeholder);
 
-            var tempUserId = Guid.NewGuid().ToString();
             _db.Players.Add(new Player
             {
                 Id = Guid.NewGuid().ToString(),
-                UserId = tempUserId,
+                UserId = placeholder.Id,
                 GameId = game.Id,
                 Email = newEmail,
                 IsReady = false
             });
+
+            if (adminEmails.Contains(newEmail))
+            {
+                _db.GameAdmins.Add(new GameAdmin
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    GameId = game.Id,
+                    UserId = placeholder.Id,
+                    IsReady = false
+                });
+            }
         }
 
         await _db.SaveChangesAsync();
@@ -238,32 +361,28 @@ public class GamesController : ControllerBase
 
         foreach (var invitedUser in invitedUsers.Where(u => u.Id != userId).DistinctBy(u => u.Id))
         {
-            var lang = invitedUser.PreferredLanguage ?? "en";
+            var lang = string.IsNullOrWhiteSpace(invitedUser.PreferredLanguage) ? "en" : invitedUser.PreferredLanguage;
             var isAdmin = adminEmails.Contains(invitedUser.Email);
-            var (subject, html) = EmailTemplates.GameInviteRegistered(game.Name, gameTypeId, maxTurns, creatorName, appUrl, isAdmin, lang);
+            var (subject, html) = EmailTemplates.GameInviteRegistered(game.Name, gameTypeId, maxTurns, creatorName, appUrl, isAdmin, lang, game.SetupDeadlineUtc);
             await _email.SendAsync(invitedUser.Email, subject, html);
         }
 
-        foreach (var newEmail in playerEmails.Select(e => e.Trim().ToLower()).Distinct())
+        foreach (var placeholder in placeholderUsers)
         {
-            var userExists = invitedUsers.Any(u => u.Email == newEmail);
-            if (userExists) continue;
-
-            var isAdmin = adminEmails.Contains(newEmail);
+            var isAdmin = adminEmails.Contains(placeholder.Email);
             // New users get the creator's language
-            var (subject, html) = EmailTemplates.GameInviteUnregistered(game.Name, gameTypeId, maxTurns, creatorName, appUrl, isAdmin, creatorLang);
-            await _email.SendAsync(newEmail, subject, html);
+            var (subject, html) = EmailTemplates.GameInviteUnregistered(game.Name, gameTypeId, maxTurns, creatorName, appUrl, isAdmin, creatorLang, game.SetupDeadlineUtc);
+            await _email.SendAsync(placeholder.Email, subject, html);
         }
 
-        return StatusCode(201, new { game = new { game.Id, game.Name, gameTypeCode = gameType.Code, game.Status } });
+        return StatusCode(201, new { game = new { game.Id, game.Name, gameTypeCode = gameType.Code, game.Status, game.SetupDeadlineUtc } });
     }
 
     [HttpGet("{id}")]
     [Authorize]
     public async Task<IActionResult> Get(string id)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "game_user";
+        var userId = User.GetUserId();
 
         var game = await _db.Games
             .Include(g => g.Nations)
@@ -277,7 +396,7 @@ public class GamesController : ControllerBase
             return NotFound(new { error = "Game not found" });
 
         // test_admin sees everything; others must be a player
-        if (userRole != "test_admin")
+        if (!User.IsTestAdmin())
         {
             var isPlayer = game.Players.Any(p => p.UserId == userId);
             if (!isPlayer)
@@ -433,8 +552,7 @@ public class GamesController : ControllerBase
     [Authorize]
     public async Task<IActionResult> SetRelation(string id, [FromBody] SetRelationRequest request)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "game_user";
+        var userId = User.GetUserId();
 
         var game = await _db.Games
             .Include(g => g.Players)
@@ -444,7 +562,7 @@ public class GamesController : ControllerBase
             return NotFound(new { error = "Game not found" });
 
         var player = game.Players.FirstOrDefault(p => p.UserId == userId);
-        bool allowed = userRole == "test_admin"
+        bool allowed = User.IsTestAdmin()
             || game.GameAdmins.Any(ga => ga.UserId == userId)
             || (player?.NationId == request.NationId);
         if (!allowed)
@@ -476,9 +594,21 @@ public class GamesController : ControllerBase
         return Ok(new { relation = new { rel.Id, rel.NationId, rel.TargetNationId, rel.Level } });
     }
 
+    // Relaciones iniciales 2950 (wiki): Free↔Dark empiezan en guerra (-1,
+    // enemigo = level <= -1); mismo bando no-neutral tolerado (1, paso
+    // permitido); con neutrales siempre neutral (0). Solo son neutrales
+    // con los neutrales.
+    internal static int InitialRelationLevel(string allegianceA, string allegianceB)
+    {
+        if (allegianceA == allegianceB)
+            return allegianceA == "neutral" ? 0 : 1;
+        if (allegianceA == "neutral" || allegianceB == "neutral")
+            return 0;
+        return -1;
+    }
+
     private void SeedInitialRelations(string gameId, List<Nation> nations)
     {
-        // Misma lealtad => tolerados (nivel > 0 = paso permitido); resto neutral.
         foreach (var a in nations)
         {
             foreach (var b in nations)
@@ -489,7 +619,7 @@ public class GamesController : ControllerBase
                     Id = Guid.NewGuid().ToString(),
                     NationId = a.Id,
                     TargetNationId = b.Id,
-                    Level = a.Allegiance == b.Allegiance ? 1 : 0
+                    Level = InitialRelationLevel(a.Allegiance, b.Allegiance)
                 });
             }
         }
@@ -574,14 +704,13 @@ public class GamesController : ControllerBase
     [Authorize]
     public async Task<IActionResult> GetPlayers(string id)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "game_user";
+        var userId = User.GetUserId();
         var game = await _db.Games.FirstOrDefaultAsync(g => g.Id == id);
         if (game == null)
             return NotFound(new { error = "Game not found" });
 
         // Check if user is a player in this game (test_admin bypasses this)
-        if (userRole != "test_admin")
+        if (!User.IsTestAdmin())
         {
             var currentPlayer = await _db.Players.FirstOrDefaultAsync(p => p.UserId == userId && p.GameId == id);
             if (currentPlayer == null)
@@ -593,6 +722,7 @@ public class GamesController : ControllerBase
         var players = await _db.Players
             .Include(p => p.User)
             .Include(p => p.WantsToPlayWith)
+            .Include(p => p.Nation)
             .Where(p => p.GameId == id)
             .OrderBy(p => p.JoinedAt)
             .ToListAsync();
@@ -607,6 +737,9 @@ public class GamesController : ControllerBase
             p.IsReady,
             p.AcceptedAt,
             p.JoinedAt,
+            nationId = p.NationId,
+            nationName = p.Nation != null ? p.Nation.Name : null,
+            allegiance = p.Nation != null ? p.Nation.Allegiance : null,
             // Only admins can see who others want to play with
             wantsToPlayWith = isAdmin ? (p.WantsToPlayWith == null ? null : new
             {
@@ -676,14 +809,16 @@ public class GamesController : ControllerBase
 
         var email = request.Email.Trim().ToLower();
 
-        // Check if already a player
-        var existingPlayer = game.Players.FirstOrDefault(p =>
-            (p.User != null && p.User.Email == email) ||
-            (p.Email == email));
+        // Check if already a player (por JOIN: p.User no viene cargado en game.Players
+        // y los registrados no tienen Player.Email, así que el chequeo en memoria no los veía).
+        var existingPlayer = await _db.Players
+            .Include(p => p.User)
+            .FirstOrDefaultAsync(p => p.GameId == id && (p.Email == email || p.User.Email == email));
         if (existingPlayer != null)
             return BadRequest(new { error = "User is already a player in this game" });
 
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Email == email);
+        var invitedIsNew = false;
 
         if (user != null)
         {
@@ -714,12 +849,15 @@ public class GamesController : ControllerBase
         }
         else
         {
-            // Probable player — no user in DB yet
-            var tempUserId = Guid.NewGuid().ToString();
+            // Invitado aún no registrado: User placeholder (misma transacción).
+            // Al registrarse reclama la cuenta y la invitación queda enlazada.
+            var creatorLang = User.FindFirstValue("preferred_language") ?? "en";
+            user = await PlaceholderUsers.EnsurePlaceholderAsync(_db, email, creatorLang);
+            invitedIsNew = true;
             _db.Players.Add(new Player
             {
                 Id = Guid.NewGuid().ToString(),
-                UserId = tempUserId,
+                UserId = user.Id,
                 GameId = id,
                 Email = email,
                 IsReady = false
@@ -727,14 +865,49 @@ public class GamesController : ControllerBase
 
             if (request.IsAdmin)
             {
-                // Cannot create GameAdmin for probable players (no User in DB → FK violation)
-                // Admin role will be assigned when the user registers and is added to the game
+                var alreadyAdmin = game.GameAdmins.Any(ga => ga.UserId == user.Id);
+                if (!alreadyAdmin)
+                {
+                    _db.GameAdmins.Add(new GameAdmin
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        GameId = id,
+                        UserId = user.Id,
+                        IsReady = false
+                    });
+                }
             }
         }
 
         await _db.SaveChangesAsync();
 
-        // TODO: Send invitation email
+        // Invitación por mail (igual que en Create; si falla no revierte el alta).
+        try
+        {
+            var appUrl = _cfg["AppUrl"] ?? "http://localhost:5173";
+            var creatorName = User.FindFirstValue(ClaimTypes.Name) ?? "Unknown";
+            var creatorLang = User.FindFirstValue("preferred_language") ?? "en";
+            var gameTypeCode = (await _db.GameTypes.AsNoTracking()
+                .FirstOrDefaultAsync(gt => gt.Id == game.GameTypeId))?.Code ?? "2950";
+
+            if (!invitedIsNew)
+            {
+                var lang = string.IsNullOrWhiteSpace(user!.PreferredLanguage) ? "en" : user.PreferredLanguage;
+                var (subject, html) = EmailTemplates.GameInviteRegistered(
+                    game.Name, gameTypeCode, game.MaxTurns, creatorName, appUrl,
+                    request.IsAdmin, lang, game.SetupDeadlineUtc);
+                await _email.SendAsync(email, subject, html);
+            }
+            else
+            {
+                var (subject, html) = EmailTemplates.GameInviteUnregistered(
+                    game.Name, gameTypeCode, game.MaxTurns, creatorName, appUrl,
+                    request.IsAdmin, creatorLang, game.SetupDeadlineUtc);
+                await _email.SendAsync(email, subject, html);
+            }
+        }
+        catch { /* el alta no debe fallar por el mail */ }
+
         return Ok(new { message = "Player added", email = email });
     }
 
@@ -830,14 +1003,27 @@ public class GamesController : ControllerBase
             return BadRequest(new { error = "Not all admins have accepted yet", pendingAdmins = pendingEmails });
         }
 
-        // ── Real 2950 module (digitized map + full module setup) ──
+        // ── Solo 2950 (datos reales) y DUO (pruebas 2P). El camino genérico por
+        // NationTemplates de abajo es legado para 1650/pruebas (inhabilitados).
         var gameTypeCode = (await _db.GameTypes.AsNoTracking().FirstOrDefaultAsync(g => g.Id == game.GameTypeId))?.Code ?? "";
+        if (gameTypeCode != "2950" && gameTypeCode != "DUO")
+            return BadRequest(new { error = "Only the 2950 and DUO modules are enabled for now (1650/pruebas disabled)" });
+        if (gameTypeCode == "DUO")
+        {
+            var duoCount = confirmedPlayers.Count;
+            if (duoCount != 2)
+                return BadRequest(new { error = "DUO needs exactly 2 confirmed players (one free, one dark)" });
+            var duoNations = await StartDuoGame(game);
+            await SendGameStartedMailsAsync(game.Id, 1);
+            return Ok(new { message = "Game started (DUO test module)", nations = duoNations, players = duoCount });
+        }
         if (gameTypeCode == "2950")
         {
             var c = confirmedPlayers.Count;
             if (!((c >= 6 && c <= 10) || (c >= 11 && c <= 15) || (c >= 16 && c <= 20) || (c >= 21 && c <= 25)))
                 return BadRequest(new { error = "2950 needs 6-10, 11-15, 16-20 or 21-25 confirmed players (templates 4+4+2 / 6+6+3 / 8+8+4 / 10+10+5, surplus nations as NPCs)" });
             var nationCount = await StartReal2950Game(game);
+            await SendGameStartedMailsAsync(game.Id, 1);
             return Ok(new { message = "Game started (2950 real module)", nations = nationCount, players = confirmedPlayers.Count });
         }
 
@@ -1067,7 +1253,7 @@ public class GamesController : ControllerBase
             }
         }
 
-        // ── Initial relations: same allegiance tolerated, rest neutral ──
+        // ── Initial relations: 2950 rule (Free↔Dark at war, neutrals neutral) ──
         SeedInitialRelations(game.Id, createdNations);
 
         // ── Initialize characters for each player nation ──
@@ -1078,7 +1264,7 @@ public class GamesController : ControllerBase
         }
 
         // ── Create first turn ──
-        var deadline = DateTime.UtcNow.AddDays(game.TurnIntervalDays);
+        var deadline = GameScheduling.TurnDeadlineUtc(DateTime.UtcNow, game.TurnIntervalDays);
         _db.Turns.Add(new Turn
         {
             Id = Guid.NewGuid().ToString(),
@@ -1093,7 +1279,9 @@ public class GamesController : ControllerBase
         game.CurrentTurn = 1;
         game.StartedAt = DateTime.UtcNow;
 
+        SeedMarketPrices(game.Id);
         await _db.SaveChangesAsync();
+        await SendGameStartedMailsAsync(game.Id, 1);
 
         return Ok(new { message = "Game started", nations = createdNations.Count, players = playerNations.Count });
     }
@@ -1125,7 +1313,51 @@ public class GamesController : ControllerBase
 
     [HttpGet("{id}/turns/{turnId}/report")]
     [Authorize]
-    public async Task<IActionResult> GetTurnReport(string id, string turnId, [FromServices] TurnReportService reportService, [FromQuery] string? lang = null)
+    public async Task<IActionResult> GetTurnReport(string id, string turnId, [FromServices] TurnReportService reportService, [FromQuery] string? lang = null, [FromQuery] string? nationId = null)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        var lng = lang == "es" ? "es" : "en";
+        var game = await _db.Games.Include(g => g.Players).FirstOrDefaultAsync(g => g.Id == id);
+        if (game == null)
+            return NotFound(new { error = lng == "es" ? "Partida no encontrada" : "Game not found" });
+
+        // Informe por nación estilo PDF turno 0: cualquier miembro de la partida
+        // puede ver cualquier nación, da igual quién loguee.
+        var player = game.Players.FirstOrDefault(p => p.UserId == userId);
+        var isStaff = User.IsTestAdmin()
+            || await _db.GameAdmins.AnyAsync(ga => ga.GameId == id && ga.UserId == userId);
+        if (player == null && !isStaff)
+            return StatusCode(403, new { error = lng == "es" ? "No eres miembro de esta partida" : "Not a member of this game" });
+        string? resolvedNation = null;
+        if (nationId != null)
+        {
+            var belongs = await _db.Nations.AnyAsync(n => n.Id == nationId && n.GameId == id);
+            if (!belongs)
+                return NotFound(new { error = lng == "es" ? "Nación no encontrada" : "Nation not found" });
+            resolvedNation = nationId;
+        }
+        resolvedNation ??= player?.NationId;
+        resolvedNation ??= await _db.Nations.Where(n => n.GameId == id)
+            .OrderBy(n => n.Name).Select(n => n.Id).FirstOrDefaultAsync();
+        if (resolvedNation == null)
+            return NotFound(new { error = lng == "es" ? "Sin naciones en la partida" : "No nations in game" });
+
+        var report = await reportService.GetReportAsync(id, turnId, resolvedNation, lng);
+        if (report == null)
+            return NotFound(new { error = lng == "es" ? "Turno no encontrado" : "Turn not found" });
+
+        return Ok(report);
+    }
+
+    // Snapshot por nación: un solo documento estructurado con el estado vivo
+    // (tesoro, PCs, ejércitos, armadas, personajes, relaciones, mercado) más
+    // el informe del turno. Cualquier miembro puede ver cualquier nación.
+    [HttpGet("{id}/nations/{nationId}/snapshot")]
+    [Authorize]
+    public async Task<IActionResult> GetNationSnapshot(
+        string id, string nationId,
+        [FromServices] NationSnapshotService snapshots,
+        [FromQuery] string? turnId = null, [FromQuery] string? lang = null)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
         var lng = lang == "es" ? "es" : "en";
@@ -1134,13 +1366,20 @@ public class GamesController : ControllerBase
             return NotFound(new { error = lng == "es" ? "Partida no encontrada" : "Game not found" });
 
         var player = game.Players.FirstOrDefault(p => p.UserId == userId);
-        var nationId = player?.NationId;
+        var isStaff = User.IsTestAdmin()
+            || await _db.GameAdmins.AnyAsync(ga => ga.GameId == id && ga.UserId == userId);
+        if (player == null && !isStaff)
+            return StatusCode(403, new { error = lng == "es" ? "No eres miembro de esta partida" : "Not a member of this game" });
 
-        var report = await reportService.GetReportAsync(id, turnId, nationId, lng);
-        if (report == null)
+        var belongs = await _db.Nations.AnyAsync(n => n.Id == nationId && n.GameId == id);
+        if (!belongs)
+            return NotFound(new { error = lng == "es" ? "Nación no encontrada" : "Nation not found" });
+
+        var snapshot = await snapshots.GetSnapshotAsync(id, nationId, turnId, lng);
+        if (snapshot == null)
             return NotFound(new { error = lng == "es" ? "Turno no encontrado" : "Turn not found" });
 
-        return Ok(report);
+        return Ok(snapshot);
     }
 
     private void InitializeNationAtStart(string gameId, string nationId, Random rng)
@@ -1216,20 +1455,19 @@ public class GamesController : ControllerBase
     [Authorize]
     public async Task<IActionResult> State(string id, [FromQuery] string? nationId = null)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "game_user";
+        var userId = User.GetUserId();
 
         var player = await _db.Players
             .Include(p => p.Nation)
             .FirstOrDefaultAsync(p => p.UserId == userId && p.GameId == id);
 
-        var isTestAdmin = userRole == "test_admin";
+        var isTestAdmin = User.IsTestAdmin();
         var isGameAdmin = await _db.GameAdmins.AnyAsync(ga => ga.GameId == id && ga.UserId == userId);
 
         if (player == null && !isTestAdmin && !isGameAdmin)
             return StatusCode(403, new { error = "Not a player in this game" });
 
-        var game = await _db.Games.FirstOrDefaultAsync(g => g.Id == id);
+        var game = await _db.Games.Include(g => g.GameType).FirstOrDefaultAsync(g => g.Id == id);
         var currentTurn = await _db.Turns
             .Where(t => t.GameId == id && t.Number == game!.CurrentTurn)
             .OrderByDescending(t => t.Number)
@@ -1339,7 +1577,7 @@ public class GamesController : ControllerBase
 
         return Ok(new
         {
-            game = new { game!.Id, game.Name, gameTypeCode = game.GameType?.Code, game.Status, game.CurrentTurn, game.MaxTurns, game.TurnIntervalDays },
+            game = new { game!.Id, game.Name, gameTypeCode = game.GameType?.Code, game.Status, game.StartedAt, game.CurrentTurn, game.MaxTurns, game.TurnIntervalDays },
             player = player == null ? null : new { player.Id, player.UserId, player.GameId, player.NationId, player.IsReady, player.JoinedAt },
             nation = activeNation == null ? null : new
             {
@@ -1486,6 +1724,190 @@ public class GamesController : ControllerBase
             hexTiles = hexTiles.Select(h => new { h.Id, q = h.Q, r = h.R, h.Terrain, h.OwnerId, h.HasBridge, h.HasFord, h.HasMajorRiver, h.HasMinorRiver, h.HasRoad }),
             relations = relations.Select(rel => new { rel.Id, rel.TargetNationId, rel.Level })
         });
+    }
+
+    // ── Módulo DUO (pruebas): duelo 1 libre + 1 oscuro en mapa pequeño ──
+    // Dos naciones fijas con capitales en extremos opuestos, un ejército
+    // modesto cada una y 6 personajes (vía InitializeNationAtStart, que
+    // enlaza al gobernante con el "Main Army"). Sin PNJ.
+    private async Task<int> StartDuoGame(Game game)
+    {
+        var rng = new Random();
+        var confirmed = game.Players.Where(p => p.IsReady)
+            .OrderBy(p => p.AcceptedAt ?? p.JoinedAt).ToList();
+
+        const int radius = 4;
+        CreateAdaptiveMap(game.Id, game.GameTypeId!, radius, _db);
+
+        var metas = new[]
+        {
+            new { Name = "Riders of Rohan", Allegiance = "free_peoples", Color = "#228B22", Capital = "Edoras", Town = "Aldburg" },
+            new { Name = "Dog Lord", Allegiance = "dark_servants", Color = "#8B0000", Capital = "Dol Guldur", Town = "Morannon" },
+        };
+        var nations = new List<Nation>();
+        for (int i = 0; i < 2; i++)
+        {
+            var meta = metas[i];
+            var startHex = ComputeNationStartHex(i, 2, radius, meta.Allegiance);
+            var nation = new Nation
+            {
+                Id = Guid.NewGuid().ToString(),
+                GameId = game.Id,
+                Name = meta.Name,
+                Allegiance = meta.Allegiance,
+                Color = meta.Color,
+                StartHex = startHex,
+                // Cifras hinchadas a propósito: el DUO es entorno de pruebas
+                // (probar economía, mercado, batallas largas y magia).
+                Gold = 100000,
+                Food = 50000,
+                Timber = 20000,
+                Leather = 10000,
+                Bronze = 5000,
+                Steel = 2500,
+                Mithril = 500,
+                Mounts = 3000,
+                TaxRate = 40
+            };
+            _db.Nations.Add(nation);
+            nations.Add(nation);
+
+            _db.PopulationCentres.Add(new PopulationCentre
+            {
+                Id = Guid.NewGuid().ToString(),
+                NationId = nation.Id,
+                Name = meta.Capital,
+                Size = "city",
+                LocationHex = startHex,
+                Loyalty = 75,
+                Production = 2000,
+                Stores = 5000,
+                IsCapital = true,
+                HasHarbour = false,
+                HasPort = false,
+                Fortification = "Stone Walls"
+            });
+            _db.PopulationCentres.Add(new PopulationCentre
+            {
+                Id = Guid.NewGuid().ToString(),
+                NationId = nation.Id,
+                Name = meta.Town,
+                Size = "town",
+                LocationHex = GetAdjacentHex(startHex, rng, 2 * radius),
+                Loyalty = 55,
+                Production = 1000,
+                Stores = 2500,
+                IsCapital = false,
+                HasHarbour = false,
+                HasPort = false,
+                Fortification = ""
+            });
+
+            _db.Armies.Add(new Army
+            {
+                Id = Guid.NewGuid().ToString(),
+                NationId = nation.Id,
+                Name = "Main Army",
+                LocationHex = startHex,
+                // Acero (rango 60+) en armas y armaduras + tropas de sobra:
+                // las batallas duran rondas de verdad.
+                HeavyCavalry = 150,
+                LightCavalry = 250,
+                HeavyInfantry = 800,
+                LightInfantry = 600,
+                Archers = 400,
+                MenAtArms = 300,
+                HCWeaponRank = 65,
+                HCArmourRank = 70,
+                LCWeaponRank = 65,
+                LCArmourRank = 70,
+                HIWeaponRank = 65,
+                HIArmourRank = 70,
+                LIWeaponRank = 65,
+                LIArmourRank = 70,
+                ArcherWeaponRank = 65,
+                ArcherArmourRank = 70,
+                MAAWeaponRank = 65,
+                MAAArmourRank = 70,
+                Morale = 80,
+                Training = 70,
+                Food = 8000,
+                WarMachines = 0,
+                IsOnManoeuvres = false
+            });
+        }
+        await _db.SaveChangesAsync();
+
+        foreach (var nation in nations)
+            InitializeNationAtStart(game.Id, nation.Id, rng);
+
+        // Magia y artefactos para probar de todo: mago dopado con 3 hechizos
+        // y campeón con arma de combate con nombre.
+        var spellSeeds = new[] { (Id: 2, Rank: 30), (Id: 102, Rank: 30), (Id: 104, Rank: 30) };
+        foreach (var nation in nations)
+        {
+            var mage = _db.Characters.Local
+                .FirstOrDefault(c => c.NationId == nation.Id && c.Type == "mage")
+                ?? await _db.Characters.FirstOrDefaultAsync(c => c.NationId == nation.Id && c.Type == "mage");
+            if (mage != null)
+            {
+                mage.MageSkill = 30;
+                mage.ChallengeRank = 30;
+                foreach (var (spellId, rank) in spellSeeds)
+                {
+                    _db.Spells.Add(new Spell
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        CharacterId = mage.Id,
+                        SpellId = spellId,
+                        IsKnown = true,
+                        IsLost = false,
+                        Rank = rank
+                    });
+                }
+            }
+
+            var champion = _db.Characters.Local
+                .FirstOrDefault(c => c.NationId == nation.Id && c.IsChampion)
+                ?? await _db.Characters.FirstOrDefaultAsync(c => c.NationId == nation.Id && c.IsChampion);
+            if (champion != null)
+            {
+                var evil = nation.Allegiance != "free_peoples";
+                _db.Artifacts.Add(new Artifact
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    NationId = nation.Id,
+                    Name = evil ? "Stinging Tongue" : "Glamdring",
+                    Type = "weapon",
+                    Alignment = evil ? "Evil" : "Good",
+                    Bonus = 300,
+                    LocationHex = champion.LocationHex,
+                    HeldByCharacterId = champion.Id,
+                    IsAtCapital = false
+                });
+            }
+        }
+
+        confirmed[0].NationId = nations[0].Id;
+        confirmed[1].NationId = nations[1].Id;
+
+        SeedInitialRelations(game.Id, nations);
+
+        _db.Turns.Add(new Turn
+        {
+            Id = Guid.NewGuid().ToString(),
+            GameId = game.Id,
+            Number = 1,
+            Status = "orders_open",
+            Season = "summer",
+            Deadline = GameScheduling.TurnDeadlineUtc(DateTime.UtcNow, game.TurnIntervalDays)
+        });
+        game.Status = "active";
+        game.CurrentTurn = 1;
+        game.StartedAt = DateTime.UtcNow;
+        SeedMarketPrices(game.Id);
+        await _db.SaveChangesAsync();
+        return nations.Count;
     }
 
     private async Task<int> StartReal2950Game(Game game)
@@ -1768,7 +2190,7 @@ public class GamesController : ControllerBase
         for (int i = 0; i < confirmedPlayers.Count; i++)
             confirmedPlayers[i].NationId = playable[i % playable.Count].Id;
 
-        // ── Initial relations: same allegiance tolerated, rest neutral ──
+        // ── Initial relations: 2950 rule (Free↔Dark at war, neutrals neutral) ──
         SeedInitialRelations(game.Id, allNations);
 
         // ── Start the game ──
@@ -1779,11 +2201,12 @@ public class GamesController : ControllerBase
             Number = 1,
             Status = "orders_open",
             Season = "summer",
-            Deadline = DateTime.UtcNow.AddDays(7)
+            Deadline = GameScheduling.TurnDeadlineUtc(DateTime.UtcNow, game.TurnIntervalDays)
         });
         game.Status = "active";
         game.CurrentTurn = 1;
         game.StartedAt = DateTime.UtcNow;
+        SeedMarketPrices(game.Id);
         await _db.SaveChangesAsync();
         return allNations.Count;
     }
@@ -1799,6 +2222,9 @@ public class GamesController : ControllerBase
         return Math.Clamp(radius, minRadius, maxRadius);
     }
 
+    // Norma para mapas GENERADOS (DUO y legado): cuadrados 0-based, sin
+    // negativos (q,r de 0 a 2*size). El 2950 mantiene sus canónicas porque
+    // son las del mapa real (correspondencia con reglamento/JPG).
     private static string ComputeNationStartHex(int index, int total, int mapRadius, string allegiance)
     {
         // Spread nations evenly around the map edge
@@ -1819,18 +2245,13 @@ public class GamesController : ControllerBase
             radius = Math.Max(mapRadius - 2, 4);
         }
 
-        int q = (int)Math.Round(radius * Math.Cos(angle));
-        int r = (int)Math.Round(radius * Math.Sin(angle));
-
-        // Clamp to valid hex coordinates
-        int rMin = Math.Max(-mapRadius, -q - mapRadius);
-        int rMax = Math.Min(mapRadius, -q + mapRadius);
-        r = Math.Clamp(r, rMin, rMax);
+        int q = Math.Clamp(mapRadius + (int)Math.Round(radius * Math.Cos(angle)), 0, 2 * mapRadius);
+        int r = Math.Clamp(mapRadius + (int)Math.Round(radius * Math.Sin(angle)), 0, 2 * mapRadius);
 
         return $"{q},{r}";
     }
 
-    private static string GetAdjacentHex(string hex, Random rng)
+    private static string GetAdjacentHex(string hex, Random rng, int? maxCoord = null)
     {
         var parts = hex.Split(',');
         if (parts.Length != 2 || !int.TryParse(parts[0], out var q) || !int.TryParse(parts[1], out var r))
@@ -1843,16 +2264,21 @@ public class GamesController : ControllerBase
         };
 
         var dir = directions[rng.Next(directions.Length)];
-        return $"{q + dir.dq},{r + dir.dr}";
+        q += dir.dq;
+        r += dir.dr;
+        if (maxCoord != null)
+        {
+            q = Math.Clamp(q, 0, maxCoord.Value);
+            r = Math.Clamp(r, 0, maxCoord.Value);
+        }
+        return $"{q},{r}";
     }
 
     private static void CreateAdaptiveMap(string gameId, string gameTypeId, int size, MepbmDbContext db)
     {
-        for (int q = -size; q <= size; q++)
+        for (int q = 0; q <= 2 * size; q++)
         {
-            var rMin = Math.Max(-size, -q - size);
-            var rMax = Math.Min(size, -q + size);
-            for (int r = rMin; r <= rMax; r++)
+            for (int r = 0; r <= 2 * size; r++)
             {
                 db.HexTiles.Add(new HexTile
                 {
@@ -1870,11 +2296,9 @@ public class GamesController : ControllerBase
     private static void CreateInitialMap(string gameId, string gameTypeId, MepbmDbContext db)
     {
         const int size = 20;
-        for (int q = -size; q <= size; q++)
+        for (int q = 0; q <= 2 * size; q++)
         {
-            var rMin = Math.Max(-size, -q - size);
-            var rMax = Math.Min(size, -q + size);
-            for (int r = rMin; r <= rMax; r++)
+            for (int r = 0; r <= 2 * size; r++)
             {
                 db.HexTiles.Add(new HexTile
                 {
@@ -1907,6 +2331,51 @@ public class GamesController : ControllerBase
         if (month >= 6 && month <= 8) return "summer";
         if (month >= 9 && month <= 11) return "autumn";
         return "winter";
+    }
+
+    // Mercado inicial: una fila por producto (PUO/POO fijos = base y pool
+    // estáticos; Supply/BuyPrice/SellPrice evolucionan con POR/PUR).
+    private void SeedMarketPrices(string gameId)
+    {
+        var existing = _db.MarketPrices.Where(mp => mp.GameId == gameId).Select(mp => mp.Good).ToHashSet();
+        foreach (var product in TurnProcessor.MarketProductList())
+        {
+            if (existing.Contains(product)) continue;
+            var (buy, sell) = TurnProcessor.MarketRate(product);
+            _db.MarketPrices.Add(new MarketPrice
+            {
+                Id = Guid.NewGuid().ToString(),
+                GameId = gameId,
+                Good = product,
+                BuyPrice = buy,
+                SellPrice = sell,
+                Supply = TurnProcessor.MarketBuyPoolFor(product),
+                OriginalUnitPrice = buy,
+                OriginalSupply = TurnProcessor.MarketBuyPoolFor(product)
+            });
+        }
+    }
+
+    // Mail de inicio con link al turno (se envía al arrancar, manual o futuro auto-start).
+    private async Task SendGameStartedMailsAsync(string gameId, int turnNumber)
+    {
+        try
+        {
+            var game = await _db.Games.FirstOrDefaultAsync(g => g.Id == gameId);
+            if (game == null) return;
+            var appUrl = _cfg["AppUrl"] ?? "http://localhost:5173";
+            var players = await _db.Players.Include(p => p.User)
+                .Where(p => p.GameId == gameId && p.IsReady).ToListAsync();
+            foreach (var p in players)
+            {
+                var email = p.User?.Email ?? p.Email;
+                if (string.IsNullOrWhiteSpace(email)) continue;
+                var lang = string.IsNullOrWhiteSpace(p.User?.PreferredLanguage) ? "en" : p.User!.PreferredLanguage;
+                var (subject, html) = EmailTemplates.GameStarted(game.Name, appUrl, gameId, turnNumber, lang);
+                await _email.SendAsync(email, subject, html);
+            }
+        }
+        catch { /* el arranque no debe fallar por el mail */ }
     }
 }
 

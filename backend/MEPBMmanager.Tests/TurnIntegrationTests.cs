@@ -256,13 +256,15 @@ public class TurnIntegrationTests
         var o = await RunSingle(s, NewOrder(s, s.Cmd, 340, """{"amount":500}""", s.Army));
 
         Assert.Equal("resolved", o.Status);
-        // Economy phase eats 300 first (100 HI + 200 MA), then +500 transferred.
-        Assert.Equal(2200, s.Army.Food);
+        // Economy eats 300 from the capital stores first (500 -> 200),
+        // train and reserve untouched, then +500 transferred.
+        Assert.Equal(2500, s.Army.Food);
         Assert.Equal(4500, s.N1.Food);
+        Assert.Equal(200, s.Capital.Stores);
     }
 
     [Fact]
-    public async Task Turn_FoodConsumptionDrainsTrainThenNation()
+    public async Task Turn_FoodConsumptionDrainsStoresTrainThenNation()
     {
         var s = NewWorld();
         s.Army.HeavyInfantry = 0;
@@ -274,8 +276,34 @@ public class TurnIntegrationTests
 
         await tp.ProcessTurnAsync(s.Game.Id);
 
+        // Capital stores 500 -> 0, train 400 -> 0, reserve 5000 -> 4900.
+        Assert.Equal(0, s.Capital.Stores);
         Assert.Equal(0, s.Army.Food);
-        Assert.Equal(4400, s.N1.Food);
+        Assert.Equal(4900, s.N1.Food);
+    }
+
+    [Fact]
+    public async Task Turn_FoodConsumptionFriendlyPCFeedsFirst()
+    {
+        var s = NewWorld();
+        s.Capital.Stores = 0;
+        s.N2.PopulationCentres.Add(new PopulationCentre
+        {
+            Id = "pc2", NationId = "n2", Name = "Ally Town", Size = "town",
+            LocationHex = "10,10", Loyalty = 70, Production = 100, Stores = 500
+        });
+        s.N1.Relations.Add(new NationRelation
+        {
+            Id = "r1", NationId = "n1", TargetNationId = "n2", Level = 1
+        });
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 240, """{}""", s.Army));
+
+        Assert.Equal("resolved", o.Status);
+        // Default army eats 300 from the allied stores; own stocks intact.
+        Assert.Equal(200, s.N2.PopulationCentres.First(p => p.Id == "pc2").Stores);
+        Assert.Equal(0, s.Capital.Stores);
+        Assert.Equal(2000, s.Army.Food);
+        Assert.Equal(5000, s.N1.Food);
     }
 
     [Fact]
@@ -287,5 +315,179 @@ public class TurnIntegrationTests
 
         Assert.Equal("resolved", o.Status);
         Assert.True(s.Db.GameEvents.Any(e => e.GameId == s.Game.Id && e.Type == "double_agent"));
+    }
+
+    [Fact]
+    public async Task Turn_DeadCharacterOrderFails()
+    {
+        var s = NewWorld();
+        s.Cmd.IsDead = true;
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 850, """{"destination":"11,10"}""", s.Army));
+
+        Assert.Equal("failed", o.Status);
+        Assert.Equal("Character is dead", o.Result);
+        Assert.Equal("10,10", s.Army.LocationHex);
+    }
+
+    [Fact]
+    public async Task Turn_KidnappedCharacterOrderFails()
+    {
+        var s = NewWorld();
+        s.Cmd.IsKidnapped = true;
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 850, """{"destination":"11,10"}""", s.Army));
+
+        Assert.Equal("failed", o.Status);
+        Assert.Equal("Character is kidnapped", o.Result);
+    }
+
+    [Fact]
+    public async Task Turn_RetireAllDisbandsArmy()
+    {
+        var s = NewWorld();
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 425, """{"ma":200,"hi":100}""", s.Army));
+
+        Assert.Equal("resolved", o.Status);
+        Assert.Contains("for 3000 gold", o.Result ?? "");
+        Assert.DoesNotContain(s.Db.Armies, a => a.Id == s.Army.Id);
+        Assert.Contains("disbanded: under 100 troops", o.Result ?? "");
+    }
+
+    [Fact]
+    public async Task Turn_SplitSharesFood()
+    {
+        var s = NewWorld();
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 765,
+            $$"""{"commanderId":"{{s.Boss.Id}}"}""", s.Army));
+
+        Assert.Equal("resolved", o.Status);
+        // Economy eats 300 from the capital stores (500 -> 200), train intact.
+        Assert.Equal(200, s.Capital.Stores);
+        Assert.Equal(1000, s.Army.Food);
+        Assert.Equal(1000, s.Db.Armies.First(a => a.Id != s.Army.Id).Food);
+    }
+
+    [Fact]
+    public async Task Turn_CommanderDeathWithoutReplacementRouts()
+    {
+        var s = NewWorld();
+        s.Army.CommanderId = s.Cmd.Id;
+        s.Cmd.IsDead = true;
+        // Solo el muerto estaba en el ejército: sin relevo posible.
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 240, """{}""", s.Army));
+
+        Assert.Equal("failed", o.Status);
+        Assert.DoesNotContain(s.Db.Armies, a => a.Id == s.Army.Id);
+    }
+
+    [Fact]
+    public async Task Turn_CommanderDeathWithReplacementRelieves()
+    {
+        var s = NewWorld();
+        s.Army.CommanderId = s.Cmd.Id;
+        s.Emi.ArmyId = s.Army.Id;
+        s.Cmd.IsDead = true;
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 240, """{}""", s.Army));
+
+        Assert.Equal("failed", o.Status);
+        Assert.Equal(s.Emi.Id, s.Army.CommanderId);
+        Assert.Contains(s.Db.Armies, a => a.Id == s.Army.Id);
+    }
+
+    [Fact]
+    public async Task Turn_ScryPCRevealsDetails()
+    {
+        var s = NewWorld();
+        s.Mage.Spells.Add(new Spell { Id = "sp1", CharacterId = s.Mage.Id, SpellId = 413, IsKnown = true });
+        var o = await RunSingle(s, NewOrder(s, s.Mage, 940, """{"spellId":413,"hex":"10,10"}"""));
+
+        Assert.Equal("resolved", o.Status);
+        Assert.Contains("Capitol", o.Result ?? "");
+        Assert.Contains("loyalty", o.Result ?? "");
+    }
+
+    [Fact]
+    public async Task Turn_ForgeAtFriendlyPCResolved()
+    {
+        var s = NewWorld();
+        s.Army.LocationHex = "11,10";
+        s.Cmd.LocationHex = "11,10";
+        s.N2.PopulationCentres.Add(new PopulationCentre
+        {
+            Id = "pc2", NationId = "n2", Name = "Haven", Size = "town",
+            LocationHex = "11,10", Loyalty = 70, Production = 100, Stores = 200
+        });
+        s.N1.Relations.Add(new NationRelation
+        {
+            Id = "r1", NationId = "n1", TargetNationId = "n2", Level = 1
+        });
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 444, """{"amount":2,"material":"bronze"}""", s.Army));
+
+        Assert.Equal("resolved", o.Status);
+        Assert.Equal(2, s.Army.SpareArmour);
+    }
+
+    [Fact]
+    public async Task Turn_UpgradeWeaponsSkipsArchers()
+    {
+        var s = NewWorld();
+        s.Army.SpareWeapons = 10;
+        s.Army.SpareWeaponsMaterial = "bronze";
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 370, """{"material":"bronze","ar":5}""", s.Army));
+
+        Assert.Equal("failed", o.Status);
+        Assert.Contains("Specify troops per type", o.Result ?? "");
+    }
+
+    [Fact]
+    public async Task Turn_LostCombatSpellCastableWithAccess()
+    {
+        var s = NewWorld(withFoeChar: true);
+        s.N1.Name = "Witch-king";
+        s.Mage.Spells.Add(new Spell { Id = "sp1", CharacterId = s.Mage.Id, SpellId = 244, IsKnown = true });
+        var o = await RunSingle(s, NewOrder(s, s.Mage, 225, """{"spellId":244}"""));
+
+        Assert.Equal("resolved", o.Status);
+        Assert.Contains("will be cast in battle", o.Result ?? "");
+    }
+
+    [Fact]
+    public async Task Turn_LostConjuringCastableWithAccess()
+    {
+        var s = NewWorld();
+        s.N1.Name = "Riders of Rohan";
+        s.Mage.Spells.Add(new Spell { Id = "sp1", CharacterId = s.Mage.Id, SpellId = 508, IsKnown = true });
+        var o = await RunSingle(s, NewOrder(s, s.Mage, 330, """{"spellId":508,"amount":10}"""));
+
+        Assert.Equal("resolved", o.Status);
+        Assert.Contains("10 mounts", o.Result ?? "");
+    }
+
+    [Fact]
+    public async Task Turn_ResearchLostSpell_Learnable()
+    {
+        var s = NewWorld();
+        s.N1.Name = "Riders of Rohan";
+        var o = await RunSingle(s, NewOrder(s, s.Mage, 705, """{"spellId":508}"""));
+
+        Assert.Equal("resolved", o.Status);
+        var learned = s.Mage.Spells.FirstOrDefault(sp => sp.SpellId == 508);
+        Assert.NotNull(learned);
+        Assert.True(learned!.IsKnown);
+        Assert.False(learned!.IsLost);
+    }
+
+    [Fact]
+    public async Task Turn_DisbandAtSeaFails()
+    {
+        var s = NewWorld();
+        s.Army.LocationHex = "12,10";
+        s.Cmd.LocationHex = "12,10";
+        s.Db.HexTiles.Add(new HexTile { Id = "h9", GameId = "g1", Q = 12, R = 10, Terrain = "water" });
+        await s.Db.SaveChangesAsync();
+        var o = await RunSingle(s, NewOrder(s, s.Cmd, 775, """{}""", s.Army));
+
+        Assert.Equal("failed", o.Status);
+        Assert.Equal("Cannot disband while at sea", o.Result);
+        Assert.Contains(s.Db.Armies, a => a.Id == s.Army.Id);
     }
 }

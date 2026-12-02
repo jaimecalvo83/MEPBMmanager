@@ -191,11 +191,23 @@ public sealed partial class TurnProcessor
         order.Army.LightInfantry -= newArmy.LightInfantry;
         order.Army.Archers -= newArmy.Archers;
         order.Army.MenAtArms -= newArmy.MenAtArms;
+        // Reglamento: comida proporcional al nuevo ejército.
+        newArmy.Food = order.Army.Food / 2;
+        order.Army.Food -= newArmy.Food;
         newBoss.ArmyId = newArmy.Id;
 
         _db.Armies.Add(newArmy);
+        // Reglamento: la mitad que quede con menos de 100 se disuelve.
+        var note = "";
+        if (CountTroops(newArmy) < 100)
+        {
+            note += $" ({newArmy.Name} disbanded: under 100 troops)";
+            newBoss.ArmyId = null;
+            _db.Armies.Remove(newArmy);
+        }
+        note += DisbandIfUnderstrength(order.Army, order);
         order.Status = "resolved";
-        order.Result = $"Army split: {newArmy.Name} created under {newBoss.Name}";
+        order.Result = $"Army split: {newArmy.Name} created under {newBoss.Name}{note}";
         return MakeResult(order, order.Result);
     }
 
@@ -250,9 +262,33 @@ public sealed partial class TurnProcessor
     }
 
 
-    private object ProcessTransferShips(Order order, Dictionary<string, JsonElement> p)
+    // 357: mueve buques entre dos armadas propias en el mismo hex (de la del
+    // personaje —o la primera en el hex— a la navyId indicada).
+    private object ProcessTransferShips(Order order, Dictionary<string, JsonElement> p, Game game)
     {
-        order.Status = "resolved"; order.Result = "Ships transferred (basic resolution)";
+        var hex = order.Character?.LocationHex;
+        if (hex == null) return MakeResult(order, "No location", false);
+        var ownHere = game.Nations.SelectMany(n => n.Navies)
+            .Where(v => v.NationId == order.NationId && v.LocationHex == hex).ToList();
+        var source = ownHere.FirstOrDefault(v => v.CommanderId == order.Character?.Id) ?? ownHere.FirstOrDefault();
+        if (source == null) return MakeResult(order, "No navy to transfer from here", false);
+        if (!p.TryGetValue("navyId", out var targetEl)) return MakeResult(order, "Missing target navy", false);
+        var target = game.Nations.SelectMany(n => n.Navies)
+            .FirstOrDefault(v => v.Id == targetEl.GetString() && v.NationId == order.NationId);
+        if (target == null) return MakeResult(order, "Target navy not found", false);
+        if (target.Id == source.Id) return MakeResult(order, "Source and target are the same navy", false);
+        if (target.LocationHex != hex) return MakeResult(order, "Target navy must be at the same hex", false);
+        var warships = p.TryGetValue("warships", out var warEl) ? Math.Max(0, warEl.GetInt32()) : 0;
+        var transports = p.TryGetValue("transports", out var trEl) ? Math.Max(0, trEl.GetInt32()) : 0;
+        if (warships + transports <= 0) return MakeResult(order, "No ships to transfer", false);
+        var movedWarships = Math.Min(warships, source.Warships);
+        var movedTransports = Math.Min(transports, source.Transports);
+        source.Warships -= movedWarships;
+        source.Transports -= movedTransports;
+        target.Warships += movedWarships;
+        target.Transports += movedTransports;
+        order.Status = "resolved";
+        order.Result = $"Transferred {movedWarships} warships and {movedTransports} transports to navy at {hex}";
         return MakeResult(order, order.Result);
     }
 
@@ -325,6 +361,9 @@ public sealed partial class TurnProcessor
         if (army == null && p.TryGetValue("armyId", out var aEl))
             army = _db.Armies.Find(aEl.GetString());
         if (army == null) return MakeResult(order, "No army to disband", false);
+        var tile = TileAt(order.Nation.GameId, army.LocationHex);
+        if (tile != null && (tile.Terrain == "water" || tile.Terrain == "ocean"))
+            return MakeResult(order, "Cannot disband while at sea", false);
         _db.Armies.Remove(army);
         order.Status = "resolved"; order.Result = $"Disbanded army: {army.Name}";
         return MakeResult(order, order.Result);

@@ -40,6 +40,24 @@ public class NationAbilityTests
     }
 
     [Fact]
+    public void ForceMarchLossDice_Tiers()
+    {
+        // NONE: 0 siempre
+        Assert.Equal((0, 0), NationAbilities.ForceMarchLossDice("riders-of-rohan", fed: true));
+        Assert.Equal((0, 0), NationAbilities.ForceMarchLossDice("riders-of-rohan", fed: false));
+        // FED_12: 1-2 con comida, 2-5 sin ella
+        Assert.Equal((1, 2), NationAbilities.ForceMarchLossDice("dunadan-rangers", fed: true));
+        Assert.Equal((2, 5), NationAbilities.ForceMarchLossDice("dunadan-rangers", fed: false));
+        // HARDY: igual forzando (el +1-2 quieto está pendiente)
+        Assert.Equal((1, 2), NationAbilities.ForceMarchLossDice("woodmen", fed: true));
+        Assert.Equal((2, 5), NationAbilities.ForceMarchLossDice("woodmen", fed: false));
+        // Sin habilidad (northmen): base orden 860, 1-5 en ambos casos
+        Assert.Equal((1, 5), NationAbilities.ForceMarchLossDice("northmen", fed: true));
+        Assert.Equal((1, 5), NationAbilities.ForceMarchLossDice("northmen", fed: false));
+        Assert.Equal((1, 5), NationAbilities.ForceMarchLossDice(null, fed: true));
+    }
+
+    [Fact]
     public void DisplayNames_BothLanguages()
     {
         Assert.True(NationAbilities.DisplayNames.Count > 20);

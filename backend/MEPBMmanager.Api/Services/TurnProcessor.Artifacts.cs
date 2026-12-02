@@ -145,38 +145,79 @@ public sealed partial class TurnProcessor
     }
 
 
-    private object ProcessFindArtifact(Order order, Dictionary<string, JsonElement> parameters)
+    // 900 (canon): localizar un artefacto perdido/oculto EN el hex (nunca se
+    // fabrica). Éxito según rango de MAGO, poder del artefacto y terreno; con
+    // artifactId sospechoso y presente, +4. Lo suelto se recoge; en manos
+    // enemigas solo se revela (quitarlo es trabajo de 685).
+    private object ProcessFindArtifact(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
-        var roll = order.Character?.AgentSkill + _rng.Next(1, 7) ?? 8;
-        var success = roll >= 14;
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        var hex = order.Character.LocationHex ?? "";
+        var wantedId = parameters.TryGetValue("artifactId", out var idEl) ? idEl.GetString() : null;
 
-        if (success)
+        var loose = _db.Artifacts
+            .Where(a => a.HeldByCharacterId == null && a.LocationHex == hex).ToList();
+        var heldFoe = game.Nations.SelectMany(n => n.Characters)
+            .Where(c => c.LocationHex == hex && !c.IsDead && c.NationId != order.NationId)
+            .SelectMany(c => _db.Artifacts.Where(a => a.HeldByCharacterId == c.Id)
+                .Select(a => new { Artifact = a, Holder = c })).ToList();
+
+        Artifact? target = null;
+        Character? holder = null;
+        var focused = false;
+        if (wantedId != null)
         {
-            var artifact = new Artifact
+            target = loose.FirstOrDefault(a => a.Id == wantedId);
+            var heldMatch = target == null
+                ? heldFoe.FirstOrDefault(h => h.Artifact.Id == wantedId) : null;
+            if (heldMatch != null)
             {
-                Id = Guid.NewGuid().ToString(),
-                NationId = order.NationId,
-                Name = "Found Artifact",
-                Type = "misc",
-                Bonus = _rng.Next(1, 4),
-                LocationHex = order.Character?.LocationHex,
-                HeldByCharacterId = order.Character?.Id
-            };
-            _db.Artifacts.Add(artifact);
-            order.Status = "resolved";
-            order.Result = $"Found artifact (roll {roll})! Bonus +{artifact.Bonus}";
+                target = heldMatch.Artifact;
+                holder = heldMatch.Holder;
+            }
+            focused = target != null;
         }
-        else
+        target ??= loose.FirstOrDefault();
+        if (target == null && holder == null)
+        {
+            var foeFirst = heldFoe.FirstOrDefault();
+            if (foeFirst != null)
+            {
+                target = foeFirst.Artifact;
+                holder = foeFirst.Holder;
+            }
+        }
+        if (target == null)
         {
             order.Status = "resolved";
-            order.Result = $"No artifact found (roll {roll})";
+            order.Result = $"No artifact found at {hex}";
+            return MakeResult(order, order.Result);
         }
 
+        var terrain = GetTerrainAtHex(hex, game);
+        var threshold = terrain is "forest" or "mountains" or "swamp" ? 16 : 14;
+        var roll = order.Character.MageSkill + _rng.Next(1, 7) + (focused ? 4 : 0);
+        if (roll < threshold)
+        {
+            order.Status = "resolved";
+            order.Result = $"No artifact found at {hex} (roll {roll})";
+            return MakeResult(order, order.Result);
+        }
+
+        if (holder != null)
+        {
+            order.Status = "resolved";
+            order.Result = $"Sensed {target.Name} held by {holder.Name} ({holder.Nation?.Name ?? "?"}) at {hex} (roll {roll})";
+            return MakeResult(order, order.Result);
+        }
+        target.HeldByCharacterId = order.Character.Id;
+        order.Status = "resolved";
+        order.Result = $"Found {target.Name} at {hex} (roll {roll})";
         return MakeResult(order, order.Result);
     }
 
 
-    private object ProcessUseScryingArtifact(Order order, Dictionary<string, JsonElement> parameters)
+    private object ProcessUseScryingArtifact(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
         if (!parameters.TryGetValue("artifactId", out var artEl))
             return MakeResult(order, "Missing artifactId: choose a held scrying artifact", false);
@@ -188,10 +229,18 @@ public sealed partial class TurnProcessor
         if (!ArtifactUsableBy(artifact, order.Nation))
             return MakeResult(order, $"{artifact.Name} alignment does not match your allegiance", false);
 
-        var hex = parameters.TryGetValue("hex", out var hEl) ? hEl.GetString() : order.Character?.LocationHex;
+        // Como el scry 414: revela terreno, barcos y fuerzas ajenas del hex.
         var scryHex = parameters.TryGetValue("hex", out var sHex) ? sHex.GetString() : order.Character?.LocationHex;
+        var terrain = GetTerrainAtHex(scryHex ?? "", game);
+        var ships = game.Nations.SelectMany(n => n.Navies)
+            .Where(v => v.LocationHex == scryHex)
+            .Select(v => $"{v.Nation?.Name ?? "?"} navy: {v.Warships} warships, {v.Transports} transports").ToList();
+        var intel = ScoutIntelAt(game, order.NationId, scryHex ?? "");
+        var seen = ships.Concat(intel).ToList();
         order.Status = "resolved";
-        order.Result = $"Used {artifact.Name}: scrying {scryHex} active";
+        order.Result = seen.Count > 0
+            ? $"Used {artifact.Name}: scrying {scryHex} ({terrain}) — {string.Join("; ", seen)}"
+            : $"Used {artifact.Name}: scrying {scryHex} ({terrain}) — nothing";
         return MakeResult(order, order.Result);
     }
 
@@ -217,7 +266,12 @@ public sealed partial class TurnProcessor
     }
 
 
-    private object ProcessOneRing(Order order, Dictionary<string, JsonElement> parameters)
+    // 990 (canon): deshacerse del Anillo Único. Exige darse DOS veces en el
+    // mismo turno por el mismo personaje, en 34,23 y en solitario, con el
+    // #14 en mano y bando no neutral. Sin tirada: el Anillo se consume y la
+    // partida termina con victoria para el bando del personaje (bien: Monte
+    // del Destino; mal: entregado a Sauron).
+    private object ProcessOneRing(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
         if (order.Nation.Allegiance == "neutral")
             return MakeResult(order, "Neutral nations cannot wield the One Ring", false);
@@ -228,15 +282,31 @@ public sealed partial class TurnProcessor
             return MakeResult(order, "The bearer must be at Mount Doom (34,23)", false);
         var bearerArt = order.Character == null ? null :
             _db.Artifacts.FirstOrDefault(a => a.HeldByCharacterId == order.Character.Id
-                && (a.Id == "14" || (a.Name ?? "").Contains("One Ring", StringComparison.OrdinalIgnoreCase)));
+                && (a.Id == "14" || (a.Name != null && a.Name.ToLower().Contains("one ring"))));
         if (bearerArt == null)
             return MakeResult(order, "Bearer must possess artifact #14 The One Ring", false);
-        var roll = _rng.Next(1, 7);
-        var success = roll >= 6;
+        var twinCount = game.Turns.SelectMany(t => t.Orders).Count(o =>
+            o.TurnId == order.TurnId && o.Code == 990 && o.CharacterId == order.CharacterId && o.Status != "failed");
+        if (twinCount < 2)
+            return MakeResult(order, "The One Ring must be wielded twice in the same turn", false);
+        if (game.Status == "completed")
+            return MakeResult(order, "The One Ring is already disposed", false);
+
+        _db.Artifacts.Remove(bearerArt);
+        game.Status = "completed";
+        var good = order.Nation.Allegiance == "free_peoples";
+        _db.GameEvents.Add(new GameEvent
+        {
+            Id = Guid.NewGuid().ToString(),
+            GameId = order.GameId,
+            TurnId = order.TurnId,
+            Type = "one_ring",
+            Data = $"{{\"nationId\":\"{order.NationId}\",\"characterId\":\"{order.CharacterId}\",\"allegiance\":\"{order.Nation.Allegiance}\"}}"
+        });
         order.Status = "resolved";
-        order.Result = success
-            ? $"The One Ring obeys! (roll {roll})"
-            : $"The One Ring resists... (roll {roll})";
+        order.Result = good
+            ? "The One Ring is cast into Mount Doom! Victory goes to the Free Peoples"
+            : "The One Ring is given to Sauron! Victory goes to the Dark Servants";
         return MakeResult(order, order.Result);
     }
 }

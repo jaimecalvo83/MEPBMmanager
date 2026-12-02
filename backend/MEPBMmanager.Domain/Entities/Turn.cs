@@ -9,6 +9,9 @@ public class Turn
     public string Season { get; set; } = "summer";
     public DateTime Deadline { get; set; }
     public DateTime? ProcessedAt { get; set; }
+    // Jobs: avisos 40%/80% (solo se envían una vez por turno)
+    public bool Reminder40Sent { get; set; } = false;
+    public bool Reminder80Sent { get; set; } = false;
     
     public Game Game { get; set; } = null!;
     public ICollection<Order> Orders { get; set; } = new List<Order>();

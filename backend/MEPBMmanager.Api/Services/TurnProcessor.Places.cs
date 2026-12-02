@@ -293,7 +293,7 @@ public sealed partial class TurnProcessor
         var ladder = new[] { "Tower", "Fort", "Castle", "Keep", "Citadel" };
         int cur = FortLadderIndex(pc.Fortification);
         int want = cur + 1;
-        if (p.TryGetValue("level", out var lv)) want = Math.Clamp(lv.GetInt32(), 1, 5) - 1;
+        if (p.TryGetValue("level", out var lv) && ParamInt(lv) is { } parsed) want = Math.Clamp(parsed, 1, 5) - 1;
         if (want != cur + 1 || want < 0 || want > 4)
             return MakeResult(order, $"Must build exactly one level (next: {(cur + 1 <= 4 ? ladder[cur + 1] : "none")})", false);
         var fort = ladder[want];

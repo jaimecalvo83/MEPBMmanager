@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using MEPBMmanager.Domain.Constants;
 using MEPBMmanager.Domain.Entities;
 using MEPBMmanager.Infrastructure.Data;
@@ -22,6 +22,15 @@ public sealed partial class TurnProcessor
 
     private Dictionary<string, List<int>> _pendingNavySpells = new();
 
+    // Vigilancia contraespía (orden 600): hexes con guardia activa este turno,
+    // por nación que la puso. Resta a operaciones hostiles posteriores (615,
+    // 620, 685, 690) de otras naciones en el mismo hex.
+    private HashSet<(string Hex, string NationId)> _counterSpyHexes = new();
+
+    // Cobertura de rumores falsos (orden 580): naciones protegidas este turno.
+    // Las 585 posteriores sobre ellas mezclan secretos falsos indistinguibles.
+    private HashSet<string> _rumourCoverNationIds = new(StringComparer.Ordinal);
+
 
     public TurnProcessor(MepbmDbContext db, CombatResolver combat)
     {
@@ -32,7 +41,7 @@ public sealed partial class TurnProcessor
 
     public async Task<object?> ProcessTurnAsync(string gameId)
     {
-        var game = await _db.Games
+        var game = await _db.Games.AsSplitQuery()
             .Include(g => g.Turns).ThenInclude(t => t.Orders).ThenInclude(o => o.Character)
             .Include(g => g.Turns).ThenInclude(t => t.Orders).ThenInclude(o => o.Nation)
             .Include(g => g.Turns).ThenInclude(t => t.Orders).ThenInclude(o => o.Navy)
@@ -49,6 +58,9 @@ public sealed partial class TurnProcessor
 
         if (game == null) return null;
 
+        if (game.Status != "active")
+            return new { error = "Game is not active" };
+
         var currentTurn = game.Turns.FirstOrDefault(t => t.Status == "orders_open");
         if (currentTurn == null)
             return new { error = "No open turn to process" };
@@ -57,6 +69,14 @@ public sealed partial class TurnProcessor
 
         var results = new List<object>();
         var seasonBonus = GetSeasonBonus(game.Turns.Count > 0 ? game.Turns.Count : 1);
+
+        // Apertura de arcas para el libro del turno (informe).
+        _openingStocks.Clear();
+        _econLines.Clear();
+        _marketBought.Clear();
+        _marketSold.Clear();
+        foreach (var nation in game.Nations)
+            _openingStocks[nation.Id] = StockSnapshot(nation);
 
         // â”€â”€ FASE ECONÃ“MICA â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         var econResults = ProcessEconomy(game, seasonBonus);
@@ -84,8 +104,14 @@ public sealed partial class TurnProcessor
         }
         await _db.SaveChangesAsync();
 
-        // â”€â”€ FASE DE DESAFÃOS PERSONALES (orden 210, reglamento G-1) â”€â”€
+        // ── FASE DE DESAFÍOS PERSONALES (orden 210, reglamento G-1) ──
         ResolvePersonalChallenges(game, currentTurn, results);
+
+        // ── FASE DE RUMORES (580 antes que 585: la cobertura del turno
+        // existe antes de que nadie destape secretos) ──
+        _counterSpyHexes = new();
+        _rumourCoverNationIds = new(StringComparer.Ordinal);
+        ResolveRumourPhase(game, currentTurn, results);
 
         // â”€â”€ FASE DE Ã“RDENES â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         // Recopilar hechizos de combate (225) para aplicarlos en las batallas.
@@ -94,7 +120,16 @@ public sealed partial class TurnProcessor
         _recruitsUsed.Clear();
         _fortifiedThisTurn.Clear();
         _nationSellValue.Clear();
+        _unresolvedBuys.Clear();
+        _unresolvedSells.Clear();
         foreach (var pr in MarketProducts) _marketBuyLeft[pr] = MarketBuyPool[pr];
+
+        // Precios del turno: base de la fila (o semilla) + 960/965 del anterior.
+        EnsureMarketRows(game.Id);
+        CalculatePriceModifications(game, currentTurn);
+        // Pronóstico POP con todas las órdenes pendientes (lo usa el finalize).
+        CalculateMarketForecast(game, currentTurn, _marketRows);
+
         foreach (var o in currentTurn.Orders.Where(o => o.Code == 225 && o.Status == "pending"))
         {
             var sp = SpellFromParameters(o.Parameters);
@@ -112,20 +147,75 @@ public sealed partial class TurnProcessor
         }
 
         var orders = currentTurn.Orders.Where(o => o.Status == "pending").ToList();
+        // Orden determinista = orden de envío (1ª antes que 2ª del mismo
+        // personaje): la 2ª ve la ubicación efectiva tras mover la 1ª.
+        // Sin esto el orden de llegada de la BD decide y las cadenas
+        // mover+atacar fallan de forma intermitente (p. ej. 230 antes
+        // que 850 con ambos ejércitos ya en el mismo hex).
+        // OrderBy es estable: a igualdad de SubmittedAt se conserva el
+        // orden de inserción, así que con envíos secuenciales el resolve
+        // sigue exactamente el orden de envío (y la secuencia de RNG).
+        orders = orders.OrderBy(o => o.SubmittedAt).ThenBy(o => o.Code).ToList();
+        // Prioridad por precio: las compras 310/315 con mayor puja se procesan primero.
+        // Solo se reordenan entre sus propias posiciones para no alterar otros tipos de orden.
+        SortMarketBuysByPrice(orders);
         foreach (var order in orders)
         {
-            var orderResult = ProcessOrder(order, game);
+            // Red de seguridad: una orden con basura nunca mata el turno
+            // entero; falla ella sola con mensaje (luego el submit la frena).
+            object orderResult;
+            try
+            {
+                orderResult = ProcessOrder(order, game);
+            }
+            catch (Exception ex)
+            {
+                order.Status = "failed";
+                order.Result = $"Order failed: {ex.GetType().Name} {ex.Message}";
+                orderResult = MakeResult(order, order.Result, false);
+            }
+            NormalizeOrderStatus(order, orderResult);
             results.Add(orderResult);
         }
+
+        // Relevo post-ordenes: comandantes muertos fuera del duelo (asesinato,
+        // combate, encuentros) dejan relevo por rango o la fuerza se desbanda
+        // (reglamento pag. 86, igual que HandleCommanderDeath).
+        ReconcileDeadCommanders(game, results);
+
+        // ── FASE DE MERCADO: cristalizar POR/PUR en la tabla para el turno
+        // siguiente (precios vivos entre turnos, no estáticos) ──
+        FinalizeMarketPhase(game, currentTurn, results);
 
         // â”€â”€ FASE DE AVANCE â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         currentTurn.Status = "closed";
         currentTurn.ProcessedAt = DateTime.UtcNow;
 
+        // El Anillo (990) puede haber terminado la partida a mitad de turno:
+        // se cierra sin abrir turno siguiente ni reactivar.
+        if (game.Status == "completed")
+        {
+            var finalResult = new TurnResult
+            {
+                Id = Guid.NewGuid().ToString(),
+                TurnId = currentTurn.Id,
+                Content = JsonSerializer.Serialize(new { results, nationLedger = BuildNationLedger(game) })
+            };
+            _db.TurnResults.Add(finalResult);
+            await _db.SaveChangesAsync();
+            return new
+            {
+                message = $"Turn {currentTurn.Number} processed: game completed",
+                turnNumber = currentTurn.Number,
+                resultsCount = results.Count,
+                results = results.Take(20).ToList()
+            };
+        }
+
         game.CurrentTurn = currentTurn.Number + 1;
         game.Status = "active";
 
-        var nextDeadline = DateTime.UtcNow.AddDays(game.TurnIntervalDays);
+        var nextDeadline = GameScheduling.TurnDeadlineUtc(DateTime.UtcNow, game.TurnIntervalDays);
         var nextTurn = new Turn
         {
             Id = Guid.NewGuid().ToString(),
@@ -142,7 +232,7 @@ public sealed partial class TurnProcessor
         {
             Id = Guid.NewGuid().ToString(),
             TurnId = currentTurn.Id,
-            Content = JsonSerializer.Serialize(new { results })
+            Content = JsonSerializer.Serialize(new { results, nationLedger = BuildNationLedger(game) })
         };
         _db.TurnResults.Add(turnResult);
 
@@ -233,11 +323,24 @@ public sealed partial class TurnProcessor
         // Auto-resolve armyId si no se especificÃ³
         if (order.ArmyId == null && order.Army == null)
         {
-            order.Army = order.Nation.Armies.FirstOrDefault(a => a.Id == order.Character?.ArmyId)
-                ?? order.Nation.Armies.FirstOrDefault()
-                ?? game.Nations.FirstOrDefault(n => n.Id == order.NationId)?.Armies.FirstOrDefault();
+            order.Army = order.Nation.Armies.FirstOrDefault(a => a.Id == order.Character?.ArmyId);
             if (order.Army != null)
                 order.ArmyId = order.Army.Id;
+        }
+
+        // Sin auto-pass: muerto o secuestrado a mitad de turno, no actúa
+        // (el estimate solo lo veía a la hora del submit).
+        if (order.Character != null && order.Character.IsDead)
+        {
+            order.Status = "failed";
+            order.Result = "Character is dead";
+            return MakeResult(order, order.Result, false);
+        }
+        if (order.Character != null && order.Character.IsKidnapped)
+        {
+            order.Status = "failed";
+            order.Result = "Character is kidnapped";
+            return MakeResult(order, order.Result, false);
         }
 
         var result = order.Code switch
@@ -262,7 +365,7 @@ public sealed partial class TurnProcessor
             840 => ProcessStandAndDefend(order, parameters),
             850 => ProcessMoveArmy(order, parameters, game),
             860 => ProcessForceMarch(order, parameters, game),
-            870 => ProcessMoveCharacterJoinArmy(order, parameters),
+            870 => ProcessMoveCharacterJoinArmy(order, parameters, game),
 
             // â”€â”€ MARKET â”€â”€
             310 => ProcessBidCaravans(order, parameters),
@@ -303,7 +406,7 @@ public sealed partial class TurnProcessor
             620 => ProcessKidnap(order, parameters, game),
             625 => ProcessReleaseHostage(order, parameters),
             630 => ProcessRescueHostage(order, parameters, game),
-            635 => ProcessInterrogateHostage(order, parameters),
+            635 => ProcessInterrogateHostage(order, parameters, game),
             640 => ProcessCustodyHostage(order, parameters),
             645 => ProcessImprisonHostage(order, parameters),
             650 => ProcessExecuteHostage(order, parameters),
@@ -316,7 +419,7 @@ public sealed partial class TurnProcessor
             452 => ProcessMakeWarships(order, parameters),
             456 => ProcessMakeTransports(order, parameters),
             794 => ProcessAnchorShips(order, parameters),
-            798 => ProcessPickUpShips(order, parameters),
+            798 => ProcessPickUpShips(order, parameters, game),
 
             // â”€â”€ ARTIFACTS â”€â”€
             205 => ProcessUseCombatArtifact(order, parameters),
@@ -324,8 +427,8 @@ public sealed partial class TurnProcessor
             792 => ProcessDropArtifact(order, parameters),
             796 => ProcessPickUpArtifact(order, parameters),
             805 => ProcessUseMovementArtifact(order, parameters),
-            900 => ProcessFindArtifact(order, parameters),
-            935 => ProcessUseScryingArtifact(order, parameters),
+            900 => ProcessFindArtifact(order, parameters, game),
+            935 => ProcessUseScryingArtifact(order, parameters, game),
             945 => ProcessUseHidingArtifact(order, parameters),
 
             // â”€â”€ MISC â”€â”€
@@ -340,9 +443,9 @@ public sealed partial class TurnProcessor
             785 => ProcessJoinArmy(order, parameters, game),
             790 => ProcessLeaveArmy(order, parameters),
             942 => ProcessMoveTurnMap(order, parameters),
-            947 => ProcessNationTransport(order, parameters),
-            948 => ProcessTransportCaravan(order, parameters),
-            990 => ProcessOneRing(order, parameters),
+            947 => ProcessNationTransport(order, parameters, game),
+            948 => ProcessTransportCaravan(order, parameters, game),
+            990 => ProcessOneRing(order, parameters, game),
 
             // â”€â”€ MAGE SPELLS â”€â”€
             120 => ProcessCastHealSpell(order, parameters),
@@ -363,14 +466,13 @@ public sealed partial class TurnProcessor
             555 => ProcessCreateCamp(order, parameters, game),
             560 => ProcessAbandonCamp(order, parameters),
             565 => ProcessReducePC(order, parameters),
-            580 => ProcessSpreadRumours(order, parameters),
-            585 => ProcessUncoverSecrets(order, parameters),
+            // 580/585 van en fase propia (ResolveRumourPhase), no aquí.
 
             // â”€â”€ HABILIDADES (resoluciÃ³n genÃ©rica) â”€â”€
-            925 => ProcessSkillOrder(order, "Command", parameters),
-            600 => ProcessSkillOrder(order, "Agent", parameters),
-            910 => ProcessSkillOrder(order, "Agent", parameters),
-            915 => ProcessSkillOrder(order, "Agent", parameters),
+            925 => ProcessReconArea(order, parameters, game),
+            600 => ProcessCounterEspionage(order, parameters, game),
+            910 => ProcessScoutArea(order, parameters, game),
+            915 => ProcessScoutHex(order, parameters, game),
             520 => ProcessInfluenceOwn(order, parameters),
             525 => ProcessInfluenceOther(order, parameters, game),
 
@@ -384,7 +486,7 @@ public sealed partial class TurnProcessor
             351 => ProcessTransferWeapons(order, parameters, game),
             353 => ProcessTransferArmour(order, parameters, game),
             355 => ProcessTransferTroops(order, parameters, game),
-            357 => ProcessTransferShips(order, parameters),
+            357 => ProcessTransferShips(order, parameters, game),
             460 => ProcessRemoveHarbour(order, parameters, game),
             465 => ProcessRemovePort(order, parameters, game),
             470 => ProcessDestroyStores(order, parameters, game),
@@ -507,6 +609,38 @@ public sealed partial class TurnProcessor
     }
 
 
+    // Los fallos del resolve dejaban Status=pending (solo el mensaje decia
+    // que fallo): se normaliza a failed para que el historial consulte bien.
+    private static void NormalizeOrderStatus(Order order, object orderResult)
+    {
+        if (order.Status != "pending") return;
+        try
+        {
+            dynamic result = orderResult;
+            bool success = result.success;
+            if (!success)
+            {
+                order.Status = "failed";
+                order.Result ??= (string)result.message;
+            }
+        }
+        catch { }
+    }
+
+    // Distancia axial (mismos vecinos que MovementResolver): scry 413/414/415.
+    internal static int? HexDistance(string a, string b)
+    {
+        var pa = a.Split(',');
+        var pb = b.Split(',');
+        if (pa.Length != 2 || pb.Length != 2) return null;
+        if (!int.TryParse(pa[0].Trim(), out var aq) || !int.TryParse(pa[1].Trim(), out var ar)) return null;
+        if (!int.TryParse(pb[0].Trim(), out var bq) || !int.TryParse(pb[1].Trim(), out var br)) return null;
+        var dq = aq - bq;
+        var dr = ar - br;
+        return (Math.Abs(dq) + Math.Abs(dq + dr) + Math.Abs(dr)) / 2;
+    }
+
+
     private int? SpellFromParameters(string json)
     {
         if (string.IsNullOrWhiteSpace(json) || json.Trim() == "{}") return null;
@@ -515,6 +649,7 @@ public sealed partial class TurnProcessor
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("spell", out var e) && e.ValueKind == JsonValueKind.Number) return e.GetInt32();
             if (doc.RootElement.TryGetProperty("spellNumber", out var e2) && e2.ValueKind == JsonValueKind.Number) return e2.GetInt32();
+            if (doc.RootElement.TryGetProperty("spellId", out var e3) && e3.ValueKind == JsonValueKind.Number) return e3.GetInt32();
         }
         catch { }
         return null;
@@ -588,6 +723,13 @@ public sealed partial class TurnProcessor
     }
 
 
+    // Lee enteros aunque vengan como string ("506" de los selects del
+    // front o de un bot): sin esto GetInt32 revienta y mataba el turno.
+    private static int? ParamInt(JsonElement el) =>
+        el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var number) ? number
+        : el.ValueKind == JsonValueKind.String && int.TryParse((el.GetString() ?? "").Trim(), out var parsed) ? parsed
+        : null;
+
     private static Dictionary<string, JsonElement> ParseParameters(string json)
     {
         try
@@ -616,6 +758,57 @@ public sealed partial class TurnProcessor
             status = order.Status,
             result = order.Result
         };
+    }
+
+
+    /// <summary>Puja efectiva de una orden de compra para ordenar por prioridad.
+    /// 310 usa su precio indicado (o el de mercado si no indica).
+    /// 315 usa el precio de mercado ajustado. Otras órdenes devuelven null.</summary>
+    private int? MarketBuyBidPrice(Order order)
+    {
+        if (order.Code == 310)
+        {
+            var parameters = ParseParameters(order.Parameters);
+            if (parameters.TryGetValue("product", out var pEl)
+                && TurnProcessor.IsMarketProductName(pEl.GetString(), out var product))
+            {
+                if (parameters.TryGetValue("price", out var prEl) && prEl.TryGetInt32(out var bid))
+                    return bid;
+                var (buy, _) = AdjustedMarketRate(product);
+                return buy;
+            }
+            return null;
+        }
+        if (order.Code == 315)
+        {
+            var parameters = ParseParameters(order.Parameters);
+            if (parameters.TryGetValue("product", out var pEl)
+                && TurnProcessor.IsMarketProductName(pEl.GetString(), out var product))
+            {
+                var (buy, _) = AdjustedMarketRate(product);
+                return buy;
+            }
+            return null;
+        }
+        return null;
+    }
+
+
+    /// <summary>Reordena las compras 310/315 por puja descendente, manteniendo
+    /// las demás órdenes en sus posiciones originales.</summary>
+    private void SortMarketBuysByPrice(List<Order> orders)
+    {
+        var buyIndices = new List<int>();
+        for (int i = 0; i < orders.Count; i++)
+            if (orders[i].Code is 310 or 315) buyIndices.Add(i);
+        if (buyIndices.Count < 2) return;
+        var sorted = buyIndices
+            .Select(idx => (idx, bid: MarketBuyBidPrice(orders[idx]) ?? int.MinValue))
+            .OrderByDescending(x => x.bid)
+            .Select(x => orders[x.idx])
+            .ToList();
+        for (int k = 0; k < buyIndices.Count; k++)
+            orders[buyIndices[k]] = sorted[k];
     }
 
 

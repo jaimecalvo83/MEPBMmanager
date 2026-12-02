@@ -10,11 +10,58 @@ namespace MEPBMmanager.Api.Services;
 public sealed partial class TurnProcessor
 {
 
+    // 580 (canon): el emisario falsifica rumores sobre la propia nación que
+    // otros destapen con 585 ese turno (nombres cambiados). Automática: la
+    // cobertura queda registrada para la fase de secretos de este turno.
     private object ProcessSpreadRumours(Order order, Dictionary<string, JsonElement> parameters)
     {
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        if (order.Character.EmissarySkill <= 0) return MakeResult(order, "Needs emissary skill", false);
+        _rumourCoverNationIds.Add(order.NationId);
         order.Status = "resolved";
-        order.Result = "Rumours spread";
+        order.Result = $"False rumours spread to shield {order.Nation?.Name ?? order.NationId}";
         return MakeResult(order, order.Result);
+    }
+
+
+    // Fase de rumores (canon 580/585): primero todas las 580 (cobertura del
+    // turno) y luego las 585 (la leen). Como duelos: fuera del bucle principal
+    // (el bucle solo coge pendientes) y con red try/catch por orden.
+    private void ResolveRumourPhase(Game game, Turn currentTurn, List<object> results)
+    {
+        var rumours = currentTurn.Orders.Where(o => (o.Code is 580 or 585) && o.Status == "pending").ToList();
+        if (rumours.Count == 0) return;
+        foreach (var order in rumours.Where(o => o.Code == 580))
+            ResolvePhaseOrder(order, results, () => ProcessSpreadRumours(order, ParseParameters(order.Parameters)));
+        foreach (var order in rumours.Where(o => o.Code == 585))
+            ResolvePhaseOrder(order, results, () => ProcessUncoverSecrets(order, ParseParameters(order.Parameters), game));
+    }
+
+    private void ResolvePhaseOrder(Order order, List<object> results, Func<object> resolve)
+    {
+        if (order.Character != null && order.Character.IsDead)
+        {
+            MarkResolved(order, "Character is dead", false, results);
+            return;
+        }
+        if (order.Character != null && order.Character.IsKidnapped)
+        {
+            MarkResolved(order, "Character is kidnapped", false, results);
+            return;
+        }
+        object orderResult;
+        try
+        {
+            orderResult = resolve();
+        }
+        catch (Exception ex)
+        {
+            order.Status = "failed";
+            order.Result = $"Order failed: {ex.GetType().Name} {ex.Message}";
+            orderResult = MakeResult(order, order.Result, false);
+        }
+        NormalizeOrderStatus(order, orderResult);
+        results.Add(orderResult);
     }
 
 
@@ -114,6 +161,8 @@ public sealed partial class TurnProcessor
             return MakeResult(order, "Must be at your own capital", false);
         if (!p.TryGetValue("nationId", out var nid)) return MakeResult(order, "Missing nationId", false);
         var tid = nid.GetString()!;
+        if (tid == order.NationId)
+            return MakeResult(order, "Cannot target your own nation", false);
         var rel = order.Nation.Relations.FirstOrDefault(r => r.TargetNationId == tid);
         if (rel == null)
         {
@@ -132,6 +181,8 @@ public sealed partial class TurnProcessor
             return MakeResult(order, "Must be at your own capital", false);
         if (!p.TryGetValue("nationId", out var nid)) return MakeResult(order, "Missing nationId", false);
         var tid = nid.GetString()!;
+        if (tid == order.NationId)
+            return MakeResult(order, "Cannot target your own nation", false);
         var rel = order.Nation.Relations.FirstOrDefault(r => r.TargetNationId == tid);
         if (rel == null)
         {
@@ -154,8 +205,12 @@ public sealed partial class TurnProcessor
         // Deben estar en la misma casilla
         if (order.Character.LocationHex != target.LocationHex)
             return MakeResult(order, $"Target not in the same hex (target at {target.LocationHex})", false);
+        if (target.NationId == order.NationId)
+            return MakeResult(order, "Cannot challenge a character of your own nation", false);
+        if (target.IsDead || target.IsKidnapped)
+            return MakeResult(order, $"{target.Name} is no longer available for a duel", false);
 
-        // Negativa: si el objetivo emitiÃ³ la orden 215 (Rechazar desafÃ­os) este turno, se evita el duelo
+        // Negativa: si el objetivo emitió la orden 215 (Rechazar desafíos) este turno, se evita el duelo
         var currentTurn = game.Turns.FirstOrDefault(t => t.Status == "processing")
                           ?? game.Turns.FirstOrDefault(t => t.Status == "orders_open");
         var refused = currentTurn?.Orders.Any(o => o.CharacterId == target.Id && o.Code == 215) ?? false;
@@ -167,9 +222,12 @@ public sealed partial class TurnProcessor
             order.Result = $"Challenge refused by {target.Name}; {order.Character.Name} wins by forfeit (+2 CR), {target.Name} loses 2 CR";
             return MakeResult(order, order.Result);
         }
+        if (currentTurn != null && TargetLeavesHex(game, currentTurn, target, order.Character.LocationHex))
+            return MakeResult(order, $"{target.Name} leaves the hex this turn (movement order) — challenge unassigned", false);
 
         var duel = _combat.ResolveDuel(order.Character, target);
-        order.Status = "resolved"; order.Result = duel.Message;
+        order.Status = "resolved"; order.Result = duel.Message + duel.Detail;
+        EmitBattleEvent(order, target.NationId, order.Character.LocationHex, duel.Message);
         return MakeResult(order, duel.Message);
     }
 
@@ -227,6 +285,11 @@ public sealed partial class TurnProcessor
                     MarkResolved(order, "Cannot challenge a character of your own nation", false, results);
                     continue;
                 }
+                if (target.IsDead || target.IsKidnapped)
+                {
+                    MarkResolved(order, $"{target.Name} is no longer available for a duel", false, results);
+                    continue;
+                }
                 if (challenger.LocationHex != target.LocationHex)
                 {
                     MarkResolved(order, $"Target not in the same hex ({target.LocationHex})", false, results);
@@ -248,15 +311,70 @@ public sealed partial class TurnProcessor
                     fought.Add(challenger.Id); fought.Add(target.Id);
                     continue;
                 }
+                // La fase de desafíos va antes que el movimiento: si el objetivo
+                // se pira este turno sin haber rehusado (él o su compañía,
+                // ejército o armada con destino distinto), el duelo se desasigna
+                // en vez de celebrarse con un ausente.
+                if (TargetLeavesHex(game, currentTurn, target, challenger.LocationHex))
+                {
+                    MarkResolved(order, $"{target.Name} leaves the hex this turn (movement order) — challenge unassigned", false, results);
+                    continue;
+                }
 
                 var duel = _combat.ResolveDuel(challenger, target);
-                MarkResolved(order, duel.Message, true, results);
+                MarkResolved(order, duel.Message + duel.Detail, true, results);
+                EmitBattleEvent(order, target.NationId, challenger.LocationHex, duel.Message);
                 fought.Add(challenger.Id); fought.Add(target.Id);
                 if (challenger.IsDead) HandleCommanderDeath(game, challenger, results);
                 if (target.IsDead) HandleCommanderDeath(game, target, results);
                 break; // un solo retador por objetivo
             }
         }
+    }
+
+
+    // El objetivo se pira este turno (orden de movimiento propia o de su
+    // compañía/ejército/armada con destino distinto): el duelo se desasigna.
+    // La fase de desafíos va antes que el movimiento, así que se mira la
+    // intención declarada (destino != hex actual), incluido el arrastre
+    // pasivo (el personaje se mueve aunque no mueva él: compañía/ejército).
+    private static bool TargetLeavesHex(Game game, Turn turn, Character target, string hex)
+    {
+        static bool MovesAway(string? parameters, string hex)
+        {
+            if (string.IsNullOrWhiteSpace(parameters)) return false;
+            try
+            {
+                using var doc = JsonDocument.Parse(parameters);
+                if (!doc.RootElement.TryGetProperty("destination", out var dest)
+                    || dest.ValueKind != JsonValueKind.String) return false;
+                var d = (dest.GetString() ?? "").Trim();
+                return d != "" && d != hex;
+            }
+            catch { return false; }
+        }
+
+        foreach (var o in turn.Orders.Where(o => o.Status == "pending"))
+        {
+            // Movimiento propio (incluye teletransporte/artefacto de movimiento).
+            if (o.Code is 810 or 870 or 805 or 825
+                && o.CharacterId == target.Id && MovesAway(o.Parameters, hex))
+                return true;
+            // Arrastre pasivo: el ejército o la compañía se mueven con él dentro.
+            if (o.Code is 850 or 860 && MovesAway(o.Parameters, hex)
+                && target.ArmyId != null && (o.ArmyId ?? o.Character?.ArmyId) == target.ArmyId)
+                return true;
+            if (o.Code == 820 && MovesAway(o.Parameters, hex)
+                && target.CompanyId != null && o.Character?.CompanyId == target.CompanyId)
+                return true;
+        }
+        // Armada que manda el objetivo y se mueve.
+        var commandedNavy = game.Nations.SelectMany(n => n.Navies)
+            .FirstOrDefault(v => v.CommanderId == target.Id);
+        if (commandedNavy != null && turn.Orders.Any(o => o.Status == "pending" && o.Code == 830
+            && o.NavyId == commandedNavy.Id && MovesAway(o.Parameters, hex)))
+            return true;
+        return false;
     }
 
 
@@ -289,6 +407,20 @@ public sealed partial class TurnProcessor
         }
     }
 
+
+    // Barrido de fin de turno: ejércitos cuyo comandante murió fuera del duelo.
+    // Duelistas ya pasaron por HandleCommanderDeath (aquí no hace nada).
+    private void ReconcileDeadCommanders(Game game, List<object> results)
+    {
+        foreach (var army in game.Nations.SelectMany(n => n.Armies).ToList())
+        {
+            if (string.IsNullOrEmpty(army.CommanderId)) continue;
+            var boss = game.Nations.SelectMany(n => n.Characters)
+                .FirstOrDefault(c => c.Id == army.CommanderId);
+            if (boss != null && !boss.IsDead) continue;
+            if (boss != null) HandleCommanderDeath(game, boss, results);
+        }
+    }
 
     private static string? GetTargetId(Order o)
     {

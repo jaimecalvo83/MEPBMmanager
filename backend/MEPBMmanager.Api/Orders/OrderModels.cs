@@ -47,6 +47,12 @@ public sealed class PendingUsage
     public HashSet<string> ChallengedTargets = new();
     public HashSet<string> BribedTargets = new();
     public HashSet<string> MovedArtifacts = new();
+    /// <summary>Products this nation already has an increase order on (960). Key = product.</summary>
+    public HashSet<string> PriceIncreaseProducts = new();
+    /// <summary>Products this nation already has a decrease order on (965). Key = product.</summary>
+    public HashSet<string> PriceDecreaseProducts = new();
+    /// <summary>All price mod orders (product -> (code, percentage)) for turn aggregation.</summary>
+    public List<(string NationId, string Product, int Code, int Percentage)> PriceModOrders = new();
 }
 
 /// <summary>Live cost result: resource costs plus optional cap and gold income.</summary>

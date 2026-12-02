@@ -102,7 +102,8 @@ public class CombatResolver
     // Combate ejército vs ejército, ecuación G-2 del reglamento.
     public BattleResult ResolveArmyBattle(Army attacker, Army defender, Game game,
         string? tacticA = null, string? tacticD = null, string terrain = "plains",
-        double atkSpellOff = 0, double atkSpellDef = 0, double defSpellOff = 0, double defSpellDef = 0)
+        double atkSpellOff = 0, double atkSpellDef = 0, double defSpellOff = 0, double defSpellDef = 0,
+        string hex = "")
     {
         var result = new BattleResult
         {
@@ -113,6 +114,9 @@ public class CombatResolver
 
         int atkInit = GetTotalTroops(attacker);
         int defInit = GetTotalTroops(defender);
+        int atkMorale0 = attacker.Morale, defMorale0 = defender.Morale;
+        int[] atkCounts0 = TroopCounts(attacker);
+        int[] defCounts0 = TroopCounts(defender);
 
         // Artefactos de combate: cada personaje usa el más potente; suman a la fuerza.
         int atkArtifact = ArmyArtifactBonus(attacker, game);
@@ -131,10 +135,18 @@ public class CombatResolver
             double atkEff = Math.Max(0, atkStr + atkSpellOff + atkArtifact - defSpellDef);
             double defEff = Math.Max(0, defStr + defSpellOff + defArtifact - atkSpellDef);
 
-            double defLoss = defConst > 0 ? Math.Min(100.0, atkEff / defConst * 100) : 100;
-            double atkLoss = atkConst > 0 ? Math.Min(100.0, defEff / atkConst * 100) : 100;
+            // Tope de bajas por ronda (65%): sin tope casi todo resuelve en R1
+            // por construcción (pérdida = fuerza/constitución ≈ 100%+); con tope
+            // las batallas duran 2-6 rondas con desglose completo.
+            double defLoss = defConst > 0 ? Math.Min(65.0, atkEff / defConst * 100) : 100;
+            double atkLoss = atkConst > 0 ? Math.Min(65.0, defEff / atkConst * 100) : 100;
             ApplyConstitutionLoss(defender, defLoss);
             ApplyConstitutionLoss(attacker, atkLoss);
+            result.RoundLines.Add(
+                $"R{round}: A str {atkStr} (eff {atkEff:F0}) vs D str {defStr} (eff {defEff:F0})" +
+                $" | A const {atkConst} D const {defConst}" +
+                $" | loss A {atkLoss:F1}% D {defLoss:F1}%" +
+                $" | left A {GetTotalTroops(attacker)} D {GetTotalTroops(defender)}");
         }
 
         bool atkAlive = GetTotalTroops(attacker) > 0;
@@ -170,8 +182,8 @@ public class CombatResolver
         }
 
         // Personajes: el comandante vencedor siempre sobrevive; otros pueden caer
-        ResolveBattleCharacters(attacker, result.Winner == "attacker", attacker.CommanderId);
-        ResolveBattleCharacters(defender, result.Winner == "defender", defender.CommanderId);
+        var atkDead = ResolveBattleCharacters(attacker, result.Winner == "attacker", attacker.CommanderId);
+        var defDead = ResolveBattleCharacters(defender, result.Winner == "defender", defender.CommanderId);
 
         result.Message = result.Winner switch
         {
@@ -184,8 +196,76 @@ public class CombatResolver
             atkArtifact != 0 || defArtifact != 0)
             result.Message += $" [spells a+{atkSpellOff:F0}/a-{atkSpellDef:F0} d+{defSpellOff:F0}/d-{defSpellDef:F0}]" +
                               $" [artifacts a+{atkArtifact}/d+{defArtifact}]";
+        result.Detail = BuildArmyBattleDetail(attacker, defender, game, hex, terrain,
+            tacticA, tacticD, atkInit, defInit, atkMorale0, defMorale0, atkCounts0, defCounts0,
+            atkArtifact, defArtifact, atkSpellOff, atkSpellDef, defSpellOff, defSpellDef,
+            result.RoundLines, atkDead, defDead);
         return result;
     }
+
+    // ── Desglose completo de la batalla para el informe ──────────────────────
+    private static string NationName(Game game, string? nationId) =>
+        game.Nations.FirstOrDefault(n => n.Id == nationId)?.Name ?? "?";
+
+    private static string CharName(Game game, string? charId) =>
+        game.Nations.SelectMany(n => n.Characters).FirstOrDefault(c => c.Id == charId)?.Name ?? "-";
+
+    private static string TroopLine(Army a) =>
+        $"HC{a.HeavyCavalry} LC{a.LightCavalry} HI{a.HeavyInfantry}" +
+        $" LI{a.LightInfantry} AR{a.Archers} MA{a.MenAtArms}";
+
+    private static readonly string[] TroopCodes = { "HC", "LC", "HI", "LI", "AR", "MA" };
+
+    private string SideMods(Army army, int[] counts0, int morale0, string? oppNationId, Game game,
+        string? tactic, string? oppTactic, string terrain, int artifact, double spellOff, double spellDef)
+    {
+        var lines = new List<string>();
+        lines.Add($"tactic {tactic ?? "none"}" +
+            (tactic != null && oppTactic != null ? $" (vs {oppTactic}: x{Inv(TacticVsTacticMultiplier(tactic, oppTactic))})" : "") +
+            $" | relation x{Inv(RelationMultiplier(game, army.NationId, oppNationId))}" +
+            $" | commander {CharName(game, army.CommanderId)} (CR {CommanderChallengeRank(army, game)})" +
+            $" | morale {morale0} | training {army.Training} | war machines {army.WarMachines}" +
+            $" | artifacts +{artifact} | spells +{spellOff:F0}/-{spellDef:F0}");
+        var weapons = TroopWeaponRanks(army);
+        var armours = TroopArmourRanks(army);
+        var terr = TerrainMod.TryGetValue(terrain, out var arr) ? arr : new[] { 80, 80, 80, 80, 80, 80 };
+        for (int i = 0; i < 6; i++)
+        {
+            if (counts0[i] <= 0) continue;
+            var tag = tactic == null ? "" : tactic == BestTactic[i] ? " best" : tactic == WorstTactic[i] ? " worst" : "";
+            lines.Add($"  {TroopCodes[i]} {counts0[i]}: Str{TroopBase[i].Str} Con{TroopBase[i].Con}" +
+                $" w{weapons[i]} a{armours[i]} terr{terr[i]} tact{TroopTacticModifier(i, tactic)}{tag}");
+        }
+        return string.Join("\n", lines);
+    }
+
+    private static string Inv(double v) => v.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+
+    private string BuildArmyBattleDetail(Army attacker, Army defender, Game game, string hex, string terrain,
+        string? tacticA, string? tacticD, int atkInit, int defInit, int atkMorale0, int defMorale0,
+        int[] atkCounts0, int[] defCounts0,
+        int atkArtifact, int defArtifact, double atkSpellOff, double atkSpellDef, double defSpellOff, double defSpellDef,
+        List<string> rounds, List<string> atkDead, List<string> defDead)
+    {
+        var lines = new List<string>
+        {
+            $"Battle of {hex} — {terrain}.",
+            $"Attacker: {attacker.Name} [{NationName(game, attacker.NationId)}]" +
+                $" ({TroopLineCounts(atkCounts0)}, morale {atkMorale0}, train {attacker.Training}, WM {attacker.WarMachines}) tactic {tacticA ?? "none"}",
+            SideMods(attacker, atkCounts0, atkMorale0, defender.NationId, game, tacticA, tacticD, terrain, atkArtifact, atkSpellOff, atkSpellDef),
+            $"Defender: {defender.Name} [{NationName(game, defender.NationId)}]" +
+                $" ({TroopLineCounts(defCounts0)}, morale {defMorale0}, train {defender.Training}, WM {defender.WarMachines}) tactic {tacticD ?? "none"}",
+            SideMods(defender, defCounts0, defMorale0, attacker.NationId, game, tacticD, tacticA, terrain, defArtifact, defSpellOff, defSpellDef),
+        };
+        lines.AddRange(rounds);
+        lines.Add($"Morale now A {attacker.Morale} (was {atkMorale0}), D {defender.Morale} (was {defMorale0})." +
+            (atkDead.Count > 0 ? $" Fallen attacker: {string.Join(", ", atkDead)}." : "") +
+            (defDead.Count > 0 ? $" Fallen defender: {string.Join(", ", defDead)}." : ""));
+        return string.Join("\n", lines);
+    }
+
+    private static string TroopLineCounts(int[] counts) =>
+        $"HC{counts[0]} LC{counts[1]} HI{counts[2]} LI{counts[3]} AR{counts[4]} MA{counts[5]}";
 
     private int ComputeConstitution(Army army, Game game)
     {
@@ -294,20 +374,22 @@ public class CombatResolver
         army.WarMachines = 0;
     }
 
-    private void ResolveBattleCharacters(Army army, bool victorious, string? commanderId)
+    private List<string> ResolveBattleCharacters(Army army, bool victorious, string? commanderId)
     {
+        var fallen = new List<string>();
         foreach (var c in army.Characters.Where(c => !c.IsDead).ToList())
         {
             if (victorious)
             {
                 if (c.Id == commanderId) continue; // el comandante vencedor siempre sobrevive
-                if (_rng.Next(0, 100) < 10) { c.IsDead = true; c.ArmyId = null; }
+                if (_rng.Next(0, 100) < 10) { c.IsDead = true; c.ArmyId = null; fallen.Add(c.Name); }
             }
             else
             {
-                if (_rng.Next(0, 100) < 30) { c.IsDead = true; c.ArmyId = null; }
+                if (_rng.Next(0, 100) < 30) { c.IsDead = true; c.ArmyId = null; fallen.Add(c.Name); }
             }
         }
+        return fallen;
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -379,6 +461,17 @@ public class CombatResolver
 
             attacker.Morale = Math.Max(0, attacker.Morale - 15);
         }
+
+        result.Detail = string.Join("\n", new[]
+        {
+            $"Siege of {defender.Name} ({defender.Size}, {defender.Fortification ?? "none"}) at {attacker.LocationHex}.",
+            $"Attacker: {attacker.Name}" +
+                $" ({TroopLine(attacker)}, morale {attacker.Morale}, train {attacker.Training})" +
+                $" power {attackerPower} (roll {attackerRoll}) = {attackerTotal}.",
+            $"Defender: fort level {fortLevel} ({defender.Fortification ?? "none"})" +
+                $" → {fortLevel} x 50 + 200 = {defenderPower} (roll {defenderRoll}) = {defenderTotal}.",
+            $"Outcome: {result.Message} Casualties {result.Casualties}."
+        });
 
         return result;
     }
@@ -483,7 +576,8 @@ public class CombatResolver
 
     public BattleResult ResolveNavyBattle(Navy attacker, Navy defender, Game game,
         string? tacticA = null, string? tacticD = null,
-        double atkSpellOff = 0, double atkSpellDef = 0, double defSpellOff = 0, double defSpellDef = 0)
+        double atkSpellOff = 0, double atkSpellDef = 0, double defSpellOff = 0, double defSpellDef = 0,
+        string hex = "")
     {
         var result = new BattleResult
         {
@@ -494,6 +588,7 @@ public class CombatResolver
 
         int atkInit = attacker.Warships + attacker.Transports;
         int defInit = defender.Warships + defender.Transports;
+        int atkStr0 = attacker.Strength, defStr0 = defender.Strength;
 
         // Artefactos de combate en navíos: ÷100 (el comandante usa el más potente).
         double atkArtifactN = NavyArtifactBonus(attacker, game);
@@ -513,10 +608,15 @@ public class CombatResolver
             double atkEff = Math.Max(0, atkStr + atkSpellOff + atkArtifactN - defSpellDef);
             double defEff = Math.Max(0, defStr + defSpellOff + defArtifactN - atkSpellDef);
 
-            double defLoss = defConst > 0 ? Math.Min(100.0, atkEff / defConst * 100) : 100;
-            double atkLoss = atkConst > 0 ? Math.Min(100.0, defEff / atkConst * 100) : 100;
+            double defLoss = defConst > 0 ? Math.Min(65.0, atkEff / defConst * 100) : 100;
+            double atkLoss = atkConst > 0 ? Math.Min(65.0, defEff / atkConst * 100) : 100;
             ApplyNavyLoss(defender, defLoss);
             ApplyNavyLoss(attacker, atkLoss);
+            result.RoundLines.Add(
+                $"R{round}: A str {atkStr} (eff {atkEff:F0}) vs D str {defStr} (eff {defEff:F0})" +
+                $" | A const {atkConst} D const {defConst}" +
+                $" | loss A {atkLoss:F1}% D {defLoss:F1}%" +
+                $" | ships left A {attacker.Warships + attacker.Transports} D {defender.Warships + defender.Transports}");
         }
 
         bool atkAlive = (attacker.Warships + attacker.Transports) > 0;
@@ -557,6 +657,31 @@ public class CombatResolver
             result.Message += $" [spells a+{atkSpellOff:F0}/a-{atkSpellDef:F0} d+{defSpellOff:F0}/d-{defSpellDef:F0}]" +
                               $" [artifacts a+{atkArtifactN:F2}/d+{defArtifactN:F2}]";
 
+        var atkNat = NationName(game, attacker.NationId);
+        var defNat = NationName(game, defender.NationId);
+        var detail = new List<string>
+        {
+            $"Naval battle of {hex} — sea.",
+            $"Attacker: {atkNat} ({atkInit} ships: {attacker.Warships} war + {attacker.Transports} trans" +
+                $" — now {attacker.Warships + attacker.Transports} left)" +
+                $" warship strength {WarshipStrengthFor(attacker.NationId, atkNat, game)}" +
+                $" commander {CharName(game, attacker.CommanderId)} (CR {CommanderChallengeRankNavy(attacker, game)})" +
+                $" tactic {tacticA ?? "none"}" +
+                (tacticA != null && tacticD != null ? $" (vs {tacticD}: x{Inv(TacticVsTacticMultiplier(tacticA, tacticD))})" : "") +
+                $" | relation x{Inv(RelationMultiplier(game, attacker.NationId, defender.NationId))}" +
+                $" | artifacts +{Inv(atkArtifactN)} | spells +{atkSpellOff:F0}/-{atkSpellDef:F0}",
+            $"Defender: {defNat} ({defInit} ships — now {defender.Warships + defender.Transports} left)" +
+                $" warship strength {WarshipStrengthFor(defender.NationId, defNat, game)}" +
+                $" commander {CharName(game, defender.CommanderId)} (CR {CommanderChallengeRankNavy(defender, game)})" +
+                $" tactic {tacticD ?? "none"}" +
+                (tacticA != null && tacticD != null ? $" (vs {tacticA}: x{Inv(TacticVsTacticMultiplier(tacticD, tacticA))})" : "") +
+                $" | relation x{Inv(RelationMultiplier(game, defender.NationId, attacker.NationId))}" +
+                $" | artifacts +{Inv(defArtifactN)} | spells +{defSpellOff:F0}/-{defSpellDef:F0}",
+        };
+        detail.AddRange(result.RoundLines);
+        detail.Add($"Strength now A {attacker.Strength} (was {atkStr0}), D {defender.Strength} (was {defStr0}).");
+        result.Detail = string.Join("\n", detail);
+
         return result;
     }
 
@@ -592,6 +717,8 @@ public class CombatResolver
         };
 
         int armyInit = GetTotalTroops(army);
+        int armyMorale0 = army.Morale;
+        string fort0 = pc.Fortification ?? "none";
 
         // Paso 1: máquinas de guerra reducen las fortificaciones (200 puntos por máquina).
         int fortValue = FortDefValue.TryGetValue((pc.Fortification ?? "").ToLower(), out var fv) ? fv : 0;
@@ -679,6 +806,20 @@ public class CombatResolver
         result.AttackerPower = armyStr;
         result.DefenderPower = pcDefValue;
         result.Message = message;
+        result.Detail = string.Join("\n", new[]
+        {
+            $"Assault on {pc.Name} ({pc.Size}, {fort0}) at {army.LocationHex} — {terrain} ({mode}).",
+            $"Attacker: {army.Name} [{NationName(game, army.NationId)}]" +
+                $" ({TroopLine(army)}, morale {armyMorale0}, train {army.Training}, WM {army.WarMachines}) tactic {tactic ?? "none"}" +
+                $" | commander {CharName(game, army.CommanderId)} (CR {CommanderChallengeRank(army, game)})" +
+                $" | relation x{Inv(RelationMultiplier(game, army.NationId, pc.NationId))}" +
+                $" | artifacts +{ArmyArtifactBonus(army, game)} | spells +{atkSpellOff:F0}/-{atkSpellDef:F0}",
+            $"Fort value {(FortDefValue.TryGetValue(fort0.ToLower(), out var fv0) ? fv0 : 0)} ({fort0})" +
+                $" - war machines {army.WarMachines}x200 = {fortDamage} → remaining {fortValue} ({pc.Fortification ?? "none"}).",
+            $"Size value {sizeValue} ({pc.Size}) + fort {fortValue} = defensive value {pcDefValue}.",
+            $"Attacker: constitution {armyConst}, strength {armyStr}. Damage to army {loss:F1}% (-{armyCasualties}).",
+            $"Outcome: {message} Morale now {army.Morale} (was {armyMorale0})."
+        });
         return result;
     }
 
@@ -705,6 +846,8 @@ public class CombatResolver
 
         var aHealth = attacker.Health;
         var dHealth = defender.Health;
+        var aHealth0 = aHealth;
+        var dHealth0 = dHealth;
         var rounds = 0;
 
         while (aHealth > 0 && dHealth > 0)
@@ -716,12 +859,24 @@ public class CombatResolver
             if (aTotal > dTotal)
             {
                 var margin = aTotal - dTotal;
-                dHealth -= _rng.Next(1, margin + 1);
+                var dmgA = _rng.Next(1, margin + 1);
+                dHealth -= dmgA;
+                if (rounds <= 40)
+                    result.RoundLines.Add($"R{rounds}: {attacker.Name} {aTotal} vs {defender.Name} {dTotal}" +
+                        $" → {defender.Name} -{dmgA} ({Math.Max(0, dHealth)} left)");
             }
             else if (dTotal > aTotal)
             {
                 var margin = dTotal - aTotal;
-                aHealth -= _rng.Next(1, margin + 1);
+                var dmgD = _rng.Next(1, margin + 1);
+                aHealth -= dmgD;
+                if (rounds <= 40)
+                    result.RoundLines.Add($"R{rounds}: {attacker.Name} {aTotal} vs {defender.Name} {dTotal}" +
+                        $" → {attacker.Name} -{dmgD} ({Math.Max(0, aHealth)} left)");
+            }
+            else if (rounds <= 40)
+            {
+                result.RoundLines.Add($"R{rounds}: {attacker.Name} {aTotal} vs {defender.Name} {dTotal} → tie, no damage");
             }
             // empate: sin daño esta ronda
         }
@@ -752,6 +907,18 @@ public class CombatResolver
         result.Message = attackerWon
             ? $"{attacker.Name} defeats {defender.Name} (CR {aCR} vs {dCR}, {rounds} rounds); {defender.Name} {(defender.IsDead ? "slain" : "injured")}, -{dmg} health, +{gain} best skill"
             : $"{defender.Name} defeats {attacker.Name} (CR {dCR} vs {aCR}, {rounds} rounds); {attacker.Name} {(attacker.IsDead ? "slain" : "injured")}, -{dmg} health, +{gain} best skill";
+
+        var detail = new List<string>
+        {
+            $"Duel: {attacker.Name} (CR {aCR}, health {aHealth0})" +
+                $" vs {defender.Name} (CR {dCR}, health {dHealth0})." +
+                $" Each round: 1d100 + CR (1-5 subtracts 1d100, 96-100 adds 1d100); loser takes 1d(margin)."
+        };
+        detail.AddRange(result.RoundLines);
+        if (rounds > result.RoundLines.Count)
+            detail.Add($"… ({rounds - result.RoundLines.Count} more rounds)");
+        detail.Add($"Outcome: {result.Message}");
+        result.Detail = string.Join("\n", detail);
 
         return result;
     }
@@ -915,6 +1082,9 @@ public class BattleResult
     public int AttackerCasualties { get; set; }
     public int DefenderCasualties { get; set; }
     public string Message { get; set; } = string.Empty;
+    // Desglose completo ronda por ronda + modificadores (informe).
+    public List<string> RoundLines { get; set; } = new();
+    public string Detail { get; set; } = string.Empty;
 }
 
 public class SiegeResult
@@ -926,6 +1096,7 @@ public class SiegeResult
     public int DefenderTotal { get; set; }
     public int Casualties { get; set; }
     public string Message { get; set; } = string.Empty;
+    public string Detail { get; set; } = string.Empty;
 }
 
 public class DuelResult
@@ -937,4 +1108,7 @@ public class DuelResult
     public int DefenderTotal { get; set; }
     public int Damage { get; set; }
     public string Message { get; set; } = string.Empty;
+    // Secuencia del duelo ronda por ronda (informe).
+    public List<string> RoundLines { get; set; } = new();
+    public string Detail { get; set; } = string.Empty;
 }

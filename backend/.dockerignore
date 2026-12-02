@@ -1,0 +1,10 @@
+# Contexto: backend/ (MEPBMmanager.Api/Dockerfile).
+bin
+obj
+**/bin
+**/obj
+.vs/
+.vscode/
+TestResults
+*.user
+*.suo

@@ -29,7 +29,8 @@ public sealed partial class TurnProcessor
         if (target.LocationHex != order.Character?.LocationHex)
             return MakeResult(order, "Target must be at the same location", false);
 
-        var roll = NationAbilities.AssassinSkill(order.Nation?.Name, order.Character.AgentSkill) + _rng.Next(1, 7);
+        var roll = NationAbilities.AssassinSkill(order.Nation?.Name, order.Character.AgentSkill) + _rng.Next(1, 7)
+            - CounterSpyPenalty(target.LocationHex, order.NationId);
         var targetDefense = target.CommandSkill / 2 + _rng.Next(1, 7);
         var success = roll > targetDefense;
 
@@ -106,7 +107,9 @@ public sealed partial class TurnProcessor
     }
 
 
-    private object ProcessInterrogateHostage(Order order, Dictionary<string, JsonElement> parameters)
+    // 635 (canon): interroga un rehén retenido por tu nación; revela datos
+    // DEL rehén (habilidades y bando) y sube agente 1-5.
+    private object ProcessInterrogateHostage(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
         if (!parameters.TryGetValue("targetId", out var targetEl))
             return MakeResult(order, "No target specified", false);
@@ -118,14 +121,20 @@ public sealed partial class TurnProcessor
 
         if (target.LocationHex != order.Character?.LocationHex)
             return MakeResult(order, "Target must be at the same location", false);
+        if (target.HeldByNationId != order.NationId)
+            return MakeResult(order, "Target must be held by your nation", false);
         var roll = order.Character.AgentSkill + _rng.Next(1, 7);
         var success = roll >= 10;
 
         if (success)
         {
-            order.Character.AgentSkill += 1;
+            var gain = _rng.Next(1, 6);
+            order.Character.AgentSkill = Math.Min(100, order.Character.AgentSkill + gain);
+            var nationName = game.Nations.FirstOrDefault(n => n.Id == target.NationId)?.Name ?? "?";
             order.Status = "resolved";
-            order.Result = $"Interrogation successful (roll {roll}): intelligence gathered";
+            order.Result = $"Interrogation successful (roll {roll}): {target.Name} of {nationName} " +
+                $"— command {target.CommandSkill}, agent {target.AgentSkill}, emissary {target.EmissarySkill}, " +
+                $"mage {target.MageSkill} (+{gain} agent skill)";
         }
         else
         {

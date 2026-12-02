@@ -156,25 +156,45 @@ public sealed partial class TurnProcessor
     }
 
 
+    // 794: la armada queda fondeada en el puerto (sin comandante): no se
+    // mueve hasta que alguien la recoja. Exige PC propio con puerto/fondeadero.
     private object ProcessAnchorShips(Order order, Dictionary<string, JsonElement> parameters)
     {
+        var hex = order.Army?.LocationHex ?? order.Character?.LocationHex ?? order.Navy?.LocationHex;
+        if (hex == null) return MakeResult(order, "No location", false);
+        var navy = order.Nation.Navies.FirstOrDefault(v => v.LocationHex == hex
+                && (order.Character == null || v.CommanderId == null || v.CommanderId == order.Character.Id))
+            ?? order.Nation.Navies.FirstOrDefault(v => v.LocationHex == hex);
+        if (navy == null) return MakeResult(order, "No navy to anchor here", false);
+        var pc = OwnedPCAt(hex, order.NationId);
+        if (pc == null || (!pc.HasPort && !pc.HasHarbour))
+            return MakeResult(order, "Must be at one of your ports or harbours to anchor", false);
+        navy.CommanderId = null;
         order.Status = "resolved";
-        order.Result = "Ships anchored at port";
+        order.Result = $"Anchored {navy.Warships} warships and {navy.Transports} transports at {pc.Name}";
         return MakeResult(order, order.Result);
     }
 
 
-    private object ProcessPickUpShips(Order order, Dictionary<string, JsonElement> parameters)
+    // 798: el personaje asume el mando de una armada propia sin comandante en
+    // su hex (p. ej. fondeada con 794). No crea barcos: los toma tal cual están.
+    private object ProcessPickUpShips(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
-        if (!parameters.TryGetValue("amount", out var amtEl))
-            return MakeResult(order, "No amount specified", false);
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        if (!parameters.TryGetValue("navyId", out var navyEl)) return MakeResult(order, "Missing navy", false);
+        var navy = game.Nations.SelectMany(n => n.Navies)
+            .FirstOrDefault(v => v.Id == navyEl.GetString() && v.NationId == order.NationId);
+        if (navy == null) return MakeResult(order, "Target navy not found", false);
+        if (navy.LocationHex != order.Character.LocationHex)
+            return MakeResult(order, "Target navy must be at the same hex", false);
+        if (navy.CommanderId != null) return MakeResult(order, "Navy is already commanded", false);
+        if (order.Character.ArmyId != null || order.Character.CompanyId != null
+            || game.Nations.SelectMany(n => n.Navies).Any(v => v.CommanderId == order.Character.Id))
+            return MakeResult(order, $"{order.Character.Name} already commands a force", false);
 
-        var amount = amtEl.GetInt32();
-        var navy = order.Nation.Navies.FirstOrDefault();
-        if (navy != null) navy.Transports += amount;
-
+        navy.CommanderId = order.Character.Id;
         order.Status = "resolved";
-        order.Result = $"Picked up {amount} ships";
+        order.Result = $"Took command of navy ({navy.Warships} warships, {navy.Transports} transports)";
         return MakeResult(order, order.Result);
     }
 }

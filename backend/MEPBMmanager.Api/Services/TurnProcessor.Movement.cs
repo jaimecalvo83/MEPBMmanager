@@ -99,11 +99,10 @@ public sealed partial class TurnProcessor
         var dest = destEl.GetString()!;
         var hexes = _db.HexTiles.Where(h => h.GameId == game.Id).ToList();
         // Marcha forzada: ignora la parada forzosa ante enemigos.
-        // Moral según habilidad nacional: NONE = 0; resto 1-2 con comida, 2-5 sin ella.
+        // Moral según habilidad nacional (ForceMarchLossDice; base 860: 1-5).
         var res = _movement.MoveArmy(order.Army, order.Character, dest, game, hexes, evasive: false, forceMarch: true);
-        int loss = 0;
-        if (!NationAbilities.HasForNation(order.Nation?.Name, "FORCE_MARCH_NONE"))
-            loss = order.Army.Food > 0 ? _rng.Next(1, 3) : _rng.Next(2, 6);
+        var (lo, hi) = NationAbilities.ForceMarchLossDice(order.Nation?.Name, order.Army.Food > 0);
+        int loss = hi == 0 ? 0 : _rng.Next(lo, hi + 1);
         if (order.Army != null && loss > 0) order.Army.Morale = Math.Max(0, order.Army.Morale - loss);
         PersistEncounters(res.Encounters);
         order.Status = "resolved";
@@ -112,17 +111,34 @@ public sealed partial class TurnProcessor
     }
 
 
-    private object ProcessMoveCharacterJoinArmy(Order order, Dictionary<string, JsonElement> parameters)
+    // 870: el personaje viaja con ruta real (MP, encuentros, paradas) y al
+    // llegar se une al ejército propio que haya en su hex final.
+    private object ProcessMoveCharacterJoinArmy(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
-        if (parameters.TryGetValue("destination", out var destEl))
+        if (order.Character == null) return MakeResult(order, "No character to move", false);
+        if (order.Character.ArmyId != null || order.Character.CompanyId != null
+            || game.Nations.SelectMany(n => n.Navies).Any(v => v.CommanderId == order.Character!.Id))
+            return MakeResult(order, "Character is already in an army", false);
+        if (!parameters.TryGetValue("destination", out var destEl))
+            return MakeResult(order, "No destination specified", false);
+
+        var dest = destEl.GetString()!;
+        var evasive = parameters.TryGetValue("evasive", out var evEl) && evEl.GetBoolean();
+        var hexes = _db.HexTiles.Where(h => h.GameId == game.Id).ToList();
+        var res = _movement.MoveCharacter(order.Character, dest, game, hexes, evasive);
+        PersistEncounters(res.Encounters);
+
+        var army = game.Nations.SelectMany(n => n.Armies)
+            .FirstOrDefault(a => a.NationId == order.NationId && a.LocationHex == order.Character.LocationHex);
+        order.Status = "resolved";
+        if (army == null)
         {
-            var dest = destEl.GetString();
-            if (order.Character != null) order.Character.LocationHex = dest!;
-            if (order.Army != null) order.Army.LocationHex = dest!;
-            order.Status = "resolved";
-            order.Result = $"Character moved to {dest} and joined army";
-            return MakeResult(order, order.Result);
+            order.Result = $"{res.Message}; no army to join at {order.Character.LocationHex}";
+            return MakeResult(order, $"Character: {order.Result}");
         }
-        return MakeResult(order, "No destination specified", false);
+        order.Character.ArmyId = army.Id;
+        order.ArmyId = army.Id;
+        order.Result = $"{res.Message}; joined {army.Name}";
+        return MakeResult(order, $"Character: {order.Result}");
     }
 }

@@ -23,39 +23,27 @@ public sealed partial class TurnProcessor
     }
 
 
-    // â”€â”€ SKILL ORDERS (genÃ©rico) â”€â”€
+    // ── 925 RECONOCER ÁREA (mando): informe de fuerzas ajenas en el hex ──
 
-    private object ProcessSkillOrder(Order order, string skillType, Dictionary<string, JsonElement> parameters)
+    private object ProcessReconArea(Order order, Dictionary<string, JsonElement> parameters, Game game)
     {
-        if ((order.Code is 910 or 915 or 925) && !IsLandHex(order.GameId, order.Character?.LocationHex))
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        if (!IsLandHex(order.GameId, order.Character.LocationHex))
             return MakeResult(order, "Must be on land", false);
-        var skill = (skillType, order.Code) switch
-        {
-            ("Command", 925) => NationAbilities.ScoutSkill(order.Nation?.Name, 925, order.Character.AgentSkill, order.Character.CommandSkill),
-            ("Agent", 910) or ("Agent", 915) => NationAbilities.ScoutSkill(order.Nation?.Name, order.Code, order.Character.AgentSkill, order.Character.CommandSkill),
-            ("Command", _) => order.Character.CommandSkill,
-            ("Agent", _) => order.Character.AgentSkill,
-            ("Emissary", _) => order.Character.EmissarySkill,
-            ("Mage", _) => order.Character.MageSkill,
-            _ => 8
-        };
-
-        var roll = skill + _rng.Next(1, 7);
-        var target = 10;
-        var success = roll >= target;
-
-        if (success)
-        {
-            order.Character.ChallengeRank += 1;
-            order.Status = "resolved";
-            order.Result = $"{skillType} order succeeded (roll {roll})";
-        }
-        else
+        var hex = order.Character.LocationHex ?? "";
+        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 925, order.Character.AgentSkill, order.Character.CommandSkill);
+        var roll = eff + _rng.Next(1, 7);
+        if (roll < 12)
         {
             order.Status = "resolved";
-            order.Result = $"{skillType} order failed (roll {roll})";
+            order.Result = $"Recon of {hex}: nothing found (roll {roll})";
+            return MakeResult(order, order.Result);
         }
-
+        var intel = ScoutIntelAt(game, order.NationId, hex);
+        order.Status = "resolved";
+        order.Result = intel.Count > 0
+            ? $"Recon of {hex} (roll {roll}): {string.Join("; ", intel)}"
+            : $"Recon of {hex}: nothing (roll {roll})";
         return MakeResult(order, order.Result);
     }
 

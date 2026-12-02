@@ -258,9 +258,11 @@ public sealed partial class TurnProcessor
         if (!MaterialRank.TryGetValue(material, out var targetRank))
             return MakeResult(order, "Material must be leather, bronze, steel or mithril", false);
 
+        // Reglamento 370: los arqueros no mejoran armas (siempre 0).
         var wanted = TroopShortKeys
             .Where(kv => ParamTroops(parameters, kv.Key) > 0)
             .Select(kv => kv.Value)
+            .Where(t => !isWeapon || t != "Archers")
             .ToList();
         if (wanted.Count == 0)
             return MakeResult(order, "Specify troops per type (hc/lc/hi/li/ar/ma)", false);
@@ -328,11 +330,25 @@ public sealed partial class TurnProcessor
         }
         if (total <= 0) return MakeResult(order, "No troops retired (amounts per type: hc/lc/hi/li/ar/ma)", false);
         order.Nation.Gold += total * 10;
+        // Reglamento: menos de 100 restantes = disuelto, se pierde el tren.
+        var note = DisbandIfUnderstrength(order.Army, order);
         order.Status = "resolved";
-        order.Result = $"Retired {total} troops for {total * 10} gold";
+        order.Result = $"Retired {total} troops for {total * 10} gold{note}";
         return MakeResult(order, order.Result);
     }
 
+
+    // Reglamento (425/765/355): menos de 100 tropas = disuelto y tren perdido.
+    // Devuelve el aviso para el informe o "" si sigue en pie.
+    private string DisbandIfUnderstrength(Army army, Order order)
+    {
+        if (CountTroops(army) >= 100) return "";
+        var name = army.Name;
+        foreach (var c in _db.Characters.Where(c => c.ArmyId == army.Id).ToList()) c.ArmyId = null;
+        order.Nation?.Armies.Remove(army);
+        _db.Armies.Remove(army);
+        return $" ({name} disbanded: under 100 troops)";
+    }
 
     private object ProcessTroopsManoeuvres(Order order, Dictionary<string, JsonElement> parameters)
     {
@@ -358,6 +374,14 @@ public sealed partial class TurnProcessor
     }
 
 
+    // Reglamento 440/444/448: PC propia o amiga visible, no asediada.
+    private PopulationCentre? ForgePCAt(Order order, string hex)
+    {
+        return order.Game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.LocationHex == hex
+            && (p.NationId == order.NationId
+                || (order.Nation.Relations.Any(r => r.TargetNationId == p.NationId && r.Level >= 1) && !p.IsHidden)));
+    }
+
     private object ProcessMakeWarMachines(Order order, Dictionary<string, JsonElement> parameters)
     {
         if (order.Army == null) return MakeResult(order, "No army", false);
@@ -366,9 +390,11 @@ public sealed partial class TurnProcessor
         var amount = amtEl.GetInt32();
         if (amount <= 0) return MakeResult(order, "Amount must be positive", false);
 
-        var pc = OwnedPCAt(order.Army.LocationHex, order.NationId);
+        var pc = ForgePCAt(order, order.Army.LocationHex);
         if (pc == null)
-            return MakeResult(order, "Must be at a population centre you own to build war machines", false);
+            return MakeResult(order, "Must be at an own or friendly population centre to build war machines", false);
+        if (pc.IsSieged)
+            return MakeResult(order, $"{pc.Name} is under siege", false);
 
         var goldCost = amount * 50;
         var timberCost = amount * 10;
@@ -394,9 +420,11 @@ public sealed partial class TurnProcessor
         var amount = amtEl.GetInt32();
         if (amount <= 0) return MakeResult(order, "Amount must be positive", false);
 
-        var pc = OwnedPCAt(order.Army.LocationHex, order.NationId);
+        var pc = ForgePCAt(order, order.Army.LocationHex);
         if (pc == null)
-            return MakeResult(order, "Must be at a population centre you own to forge armour", false);
+            return MakeResult(order, "Must be at an own or friendly population centre to forge armour", false);
+        if (pc.IsSieged)
+            return MakeResult(order, $"{pc.Name} is under siege", false);
 
         var material = "steel";
         if (parameters.TryGetValue("material", out var matEl)) material = matEl.GetString() ?? material;
@@ -434,9 +462,11 @@ public sealed partial class TurnProcessor
         var amount = amtEl.GetInt32();
         if (amount <= 0) return MakeResult(order, "Amount must be positive", false);
 
-        var pc = OwnedPCAt(order.Army.LocationHex, order.NationId);
+        var pc = ForgePCAt(order, order.Army.LocationHex);
         if (pc == null)
-            return MakeResult(order, "Must be at a population centre you own to forge weapons", false);
+            return MakeResult(order, "Must be at an own or friendly population centre to forge weapons", false);
+        if (pc.IsSieged)
+            return MakeResult(order, $"{pc.Name} is under siege", false);
 
         var material = "bronze";
         if (parameters.TryGetValue("material", out var matEl)) material = matEl.GetString() ?? material;

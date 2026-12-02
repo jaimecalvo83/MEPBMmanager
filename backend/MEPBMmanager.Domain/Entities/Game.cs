@@ -11,6 +11,13 @@ public class Game
     public int TurnIntervalDays { get; set; } = 14;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? StartedAt { get; set; }
+    // Jobs: aceptación en setup (deadline = próxima 11:00 Madrid + 7 días)
+    public DateTime? SetupDeadlineUtc { get; set; }
+    public bool SetupReminderDay3Sent { get; set; } = false;
+    public bool SetupReminderDay5Sent { get; set; } = false;
+    public DateTime? LastSetupAdminReportUtc { get; set; }
+    // Pausa: instante en que se pausó (para desplazar deadlines al reanudar).
+    public DateTime? PausedAtUtc { get; set; }
     
     public ICollection<Turn> Turns { get; set; } = new List<Turn>();
     public ICollection<Nation> Nations { get; set; } = new List<Nation>();

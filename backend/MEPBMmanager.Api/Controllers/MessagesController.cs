@@ -20,11 +20,12 @@ public class MessagesController : ControllerBase
 
     [HttpGet]
     [Authorize]
-    public async Task<IActionResult> List(string gameId, [FromQuery] int page = 1, [FromQuery] int limit = 50)
+    public async Task<IActionResult> List(string gameId, [FromQuery] int page = 1, [FromQuery] int limit = 50, [FromQuery] string? lang = null)
     {
+        var lng = lang == "es" ? "es" : "en";
         var nationId = await GetPlayerNationId(gameId);
         if (nationId == null)
-            return StatusCode(403, new { error = "Not a player in this game" });
+            return StatusCode(403, new { error = lng == "es" ? "No juegas en esta partida" : "Not a player in this game" });
 
         var skip = (page - 1) * limit;
 

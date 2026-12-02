@@ -91,7 +91,9 @@ public sealed partial class TurnProcessor
                 amt = moved;
                 break;
         }
-        order.Status = "resolved"; order.Result = $"Transferred {amt} {kind} to {dest.Name}";
+        // Reglamento (355): la cedente con menos de 100 se disuelve.
+        var note = kind == "troops" ? DisbandIfUnderstrength(order.Army, order) : "";
+        order.Status = "resolved"; order.Result = $"Transferred {amt} {kind} to {dest.Name}{note}";
         return MakeResult(order, order.Result);
     }
 

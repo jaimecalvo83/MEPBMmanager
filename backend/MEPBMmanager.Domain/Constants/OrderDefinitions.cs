@@ -135,10 +135,10 @@ public static class OrderDefinitions
         new(870, "MovJoin", "Move Character & Join Army", ["without"], OrderDifficulty.Automatic, false, "Move character and join an army"),
 
         // MARKET ORDERS
-        new(310, "BidCar", "Bid from Caravans", [], OrderDifficulty.Automatic, false, "Bid on goods from caravans"),
-        new(315, "PrchCar", "Purchase from Caravans", [], OrderDifficulty.Automatic, false, "Purchase goods at market price"),
-        new(320, "SellCar", "Sell to Caravans", [], OrderDifficulty.Automatic, false, "Sell goods at market price"),
-        new(325, "NatSell", "Nation Sell to Caravans", ["cap"], OrderDifficulty.Automatic, false, "Nation-wide sell order"),
+        new(310, "BidCar", "Bid from Caravans", [], OrderDifficulty.Automatic, false, "Bid on goods at a specific price (max 10% of market pool)"),
+        new(315, "PrchCar", "Purchase from Caravans", [], OrderDifficulty.Automatic, false, "Buy goods at forecasted market price (no cap)"),
+        new(320, "SellCar", "Sell to Caravans", [], OrderDifficulty.Automatic, false, "Sell goods at a specific price (max 10% of market pool, any city)"),
+        new(325, "NatSell", "Nation Sell to Caravans", ["cap"], OrderDifficulty.Automatic, false, "Sell at forecasted market price (no cap, proportional from all cities)"),
 
         // MISCELLANEOUS ORDERS
         new(285, "ReacEnc", "Reaction to Encounter", [], OrderDifficulty.Automatic, false, "React to an encounter"),
@@ -163,8 +163,8 @@ public static class OrderDefinitions
         new(945, "UsHiArt", "Use Hiding Artifact", [], OrderDifficulty.Automatic, false, "Use a hiding artifact"),
         new(947, "NatTran", "Nation Transport", ["cap"], OrderDifficulty.Automatic, false, "Transport goods nationally"),
         new(948, "TranCar", "Transport by Caravan", ["cap"], OrderDifficulty.Automatic, false, "Transport goods by caravan"),
-        new(960, "IncrCar", "Increase Caravan Prices", ["fa", "cap"], OrderDifficulty.Hard, false, "Increase caravan prices"),
-        new(965, "ReduCar", "Reduce Caravan Prices", ["fa", "cap"], OrderDifficulty.Hard, false, "Reduce caravan prices"),
+        new(960, "IncrCar", "Increase Caravan Prices", ["cap"], OrderDifficulty.Hard, false, "Increase buy price 1-10% on a specific product for next turn"),
+        new(965, "ReduCar", "Reduce Caravan Prices", ["cap"], OrderDifficulty.Hard, false, "Reduce buy price 1-10% on a specific product for next turn"),
         new(990, "OneRing", "The One Ring", [], OrderDifficulty.Automatic, false, "Attempt to use the One Ring"),
     ];
 }

@@ -344,12 +344,27 @@ namespace MEPBMmanager.Infrastructure.Migrations
                     b.Property<string>("GameTypeId")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("LastSetupAdminReportUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("MaxTurns")
                         .HasColumnType("integer");
 
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("PausedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SetupDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("SetupReminderDay3Sent")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("SetupReminderDay5Sent")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTime?>("StartedAt")
                         .HasColumnType("timestamp with time zone");
@@ -549,6 +564,12 @@ namespace MEPBMmanager.Infrastructure.Migrations
                     b.Property<string>("Good")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int>("OriginalSupply")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("OriginalUnitPrice")
+                        .HasColumnType("integer");
 
                     b.Property<int>("SellPrice")
                         .HasColumnType("integer");
@@ -1145,6 +1166,12 @@ namespace MEPBMmanager.Infrastructure.Migrations
                     b.Property<DateTime?>("ProcessedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Reminder40Sent")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Reminder80Sent")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Season")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1195,6 +1222,12 @@ namespace MEPBMmanager.Infrastructure.Migrations
 
                     b.Property<string>("Password")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("PasswordResetExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PasswordResetTokenHash")
                         .HasColumnType("text");
 
                     b.Property<string>("PreferredLanguage")

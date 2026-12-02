@@ -4,6 +4,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MEPBMmanager.Api.Services;
 
+// Informe de TURNO por nación (no repite otras pestañas):
+// economía del turno (libro), miscelánea, mercado, avisos, batallas,
+// especiales y órdenes por personaje (con sus mensajes).
 public class TurnReportService
 {
     private readonly MepbmDbContext _db;
@@ -13,232 +16,434 @@ public class TurnReportService
         _db = db;
     }
 
+    internal static readonly HashSet<int> CombatCodes = new() { 210, 230, 235, 240, 250, 255, 260, 270 };
+
+    // Mensajes de "no pasó nada": no son reportes de batalla (siguen en órdenes).
+    private static readonly string[] NoBattleMarkers =
+    {
+        "no enemy army found", "no resistance", "not in the same hex",
+        "no population centre", "no army to", "no navy to",
+        "no amount specified", "refused"
+    };
+
+    private static bool IsRealBattle(Domain.Entities.Order order) =>
+        IsRealBattleResult(order.Code, order.Result);
+
+    internal static bool IsRealBattleResult(int code, string? result)
+    {
+        if (!CombatCodes.Contains(code) || string.IsNullOrWhiteSpace(result))
+            return false;
+        var lower = result.ToLowerInvariant();
+        return !NoBattleMarkers.Any(m => lower.Contains(m));
+    }
+
+    // Resumen de una línea: el informe completo (ronda por ronda del duelo,
+    // bajas de la batalla) ya vive en la sección de batallas; en la orden
+    // solo va el titular para no duplicarlo entero.
+    internal static string BattleSummary(string? result)
+    {
+        if (string.IsNullOrWhiteSpace(result)) return "";
+        var first = result.Split('\n')[0].Trim();
+        if (first.Length > 240) first = first[..240].TrimEnd() + "…";
+        return first;
+    }
+
     public async Task<object?> GetReportAsync(string gameId, string turnId, string? nationId = null, string lang = "en")
     {
+        if (nationId == null) return null;
         string L(string en, string es) => lang == "es" ? es : en;
+
         var turn = await _db.Turns
             .Include(t => t.Game).ThenInclude(g => g.Nations)
-                .ThenInclude(n => n.Armies)
-            .Include(t => t.Game).ThenInclude(g => g.Nations)
-                .ThenInclude(n => n.PopulationCentres)
-            .Include(t => t.Game).ThenInclude(g => g.Nations)
-                .ThenInclude(n => n.Characters)
             .FirstOrDefaultAsync(t => t.Id == turnId && t.GameId == gameId);
-
         if (turn == null) return null;
 
-        var turnResult = await _db.TurnResults
+        var nation = await _db.Nations.AsSplitQuery()
+            .Include(n => n.Characters).ThenInclude(c => c.Spells)
+            .Include(n => n.Characters).ThenInclude(c => c.Artifacts)
+            .Include(n => n.Armies)
+            .Include(n => n.Navies)
+            .Include(n => n.PopulationCentres)
+            .Include(n => n.Relations)
+            .Include(n => n.Companies).ThenInclude(co => co.Characters)
+            .FirstOrDefaultAsync(n => n.Id == nationId && n.GameId == gameId);
+        if (nation == null) return null;
+
+        var game = turn.Game;
+
+        // Precios de mercado del juego.
+        var market = await _db.MarketPrices
+            .Where(m => m.GameId == gameId).OrderBy(m => m.Good).ToListAsync();
+
+        // Órdenes dadas por esta nación en este turno (fuente de verdad: tabla Orders).
+        var orders = await _db.Orders
+            .Include(o => o.Character)
+            .Where(o => o.GameId == gameId && o.TurnId == turnId && o.NationId == nationId)
+            .OrderBy(o => o.Character!.Name).ThenBy(o => o.Code)
+            .ToListAsync();
+
+        // Resultado serializado del turno + libro económico por nación.
+        var turnResult = await _db.TurnResults.AsNoTracking()
             .FirstOrDefaultAsync(r => r.TurnId == turnId);
+        var parsed = turnResult != null ? ParseResults(turnResult.Content) : new();
+        var mine = parsed.Where(r => IsMine(r, nation)).ToList();
+        var ledger = turnResult != null ? FindLedger(turnResult.Content, nation) : null;
 
-        var allResults = turnResult != null ? ParseResults(turnResult.Content) : new();
+        // Eventos y encuentros del turno que mencionan a la nación.
+        var events = await _db.GameEvents.AsNoTracking()
+            .Where(e => e.GameId == gameId && (e.TurnId == null || e.TurnId == turnId))
+            .OrderBy(e => e.Id).Take(200).ToListAsync();
+        var myEvents = events.Where(e => EventMentionsNation(e.Data, nation)).ToList();
+        var charIds = nation.Characters.Select(c => c.Id).ToHashSet();
+        var armyIds = nation.Armies.Select(a => a.Id).ToHashSet();
+        var encounters = await _db.Encounters.AsNoTracking()
+            .Where(e => e.GameId == gameId
+                && ((e.CharacterId != null && charIds.Contains(e.CharacterId))
+                    || (e.ArmyId != null && armyIds.Contains(e.ArmyId))))
+            .OrderBy(e => e.Id).Take(50).ToListAsync();
 
-        // Filtrar por nación solo para órdenes (economía/hambre se muestran todas)
-        if (nationId != null)
-        {
-            allResults = allResults.Where(r =>
-            {
-                // Economy/hunger: always show all nations
-                if (r.TryGetValue("type", out var t))
-                {
-                    var type = t.GetString();
-                    if (type == "economy" || type == "hunger") return true;
-                }
-                // Orders: filter by player's nation
-                if (r.TryGetValue("nation", out var n))
-                {
-                    var nationName = n.GetString();
-                    var matchingNation = turn.Game.Nations.FirstOrDefault(na => na.Name == nationName);
-                    return matchingNation?.Id == nationId;
-                }
-                return true;
-            }).ToList();
-        }
+        var upkeep = TurnProcessor.NationUpkeep(nation);
+        var expectedRevenue = nation.PopulationCentres.Sum(p => TurnProcessor.GetPCTax(p.Size, nation.TaxRate));
 
         var sections = new List<object>();
 
-        object OrderEntry(Dictionary<string, JsonElement> r) => new
+        // 1. Economía del turno (libro; arcas iniciales y finales).
+        sections.Add(new
         {
-            character = r.TryGetValue("character", out var c) ? c.GetString() : "?",
-            code = r.TryGetValue("code", out var cd) && cd.ValueKind == JsonValueKind.Number ? cd.GetInt32() : 0,
-            message = r.TryGetValue("message", out var m) ? m.GetString() : "",
-            success = r.TryGetValue("success", out var s) && s.ValueKind == JsonValueKind.True
-        };
+            key = "economy",
+            title = L("Turn Economy", "Economía del turno"),
+            entries = new object[] { BuildEconomy(ledger) }
+        });
 
-        // ── RESUMEN DE NACIÓN (solo para jugadores con nación asignada) ──
-        if (nationId != null)
+        // 2. Miscelánea (datos generales, sin repetir pestañas).
+        sections.Add(new
         {
-            var nation = turn.Game.Nations.FirstOrDefault(n => n.Id == nationId);
-            if (nation != null)
+            key = "misc",
+            title = L("Miscellaneous", "Miscelánea"),
+            entries = new object[]
             {
-                sections.Add(new
+                new
                 {
-                    key = "summary",
-                    title = L("Nation Summary", "Resumen de la nación"),
-                    entries = new object[]
-                    {
-                        new { category = "resources", detail = $"{L("Gold", "Oro")}: {nation.Gold}, {L("Food", "Comida")}: {nation.Food}, {L("Timber", "Madera")}: {nation.Timber}, {L("Leather", "Cuero")}: {nation.Leather}, {L("Bronze", "Bronce")}: {nation.Bronze}, {L("Steel", "Acero")}: {nation.Steel}, {L("Mithril", "Mitril")}: {nation.Mithril}, {L("Mounts", "Monturas")}: {nation.Mounts}" },
-                        new { category = "tax", detail = $"{nation.TaxRate}%" },
-                        new { category = "armies", detail = FormatArmies(nation.Armies) },
-                        new { category = "pcs", detail = string.Join("; ", nation.PopulationCentres.Select(pc => pc.Name + " (" + pc.Size + ")")) },
-                        new { category = "chars", detail = string.Join("; ", nation.Characters.Select(c => c.Name + " (" + c.Type + ") HP=" + c.Health)) }
-                    }
-                });
+                    taxRate = nation.TaxRate,
+                    victoryPoints = nation.VictoryPoints,
+                    warshipStrength = nation.WarshipStrength,
+                    upkeep,
+                    expectedRevenue
+                }
             }
-        }
-        else
+        });
+
+        // 3. Mercado actual.
+        sections.Add(new
         {
-            // Admin: resumen de TODAS las naciones
-            foreach (var nation in turn.Game.Nations.OrderBy(n => n.Name))
+            key = "market",
+            title = L("Market Prices", "Precios de mercado"),
+            entries = market.Select(m => new
             {
-                sections.Add(new
+                product = m.Good, available = m.Supply,
+                price = m.SellPrice
+            }).ToList()
+        });
+
+        // 4. Avisos (asedios, lealtades bajas, hambre, medidas forzosas...).
+        sections.Add(new
+        {
+            key = "warnings",
+            title = L("Warnings", "Avisos"),
+            entries = BuildWarnings(nation, mine, ledger)
+        });
+
+        // 5. Batallas: combates reales propios + aquellos donde esta nación
+        // fue el defensor (el informe antes solo listaba órdenes propias y el
+        // defensor no veía la batalla). Los eventos battle/duel guardan el
+        // orderId atacante para rescatar su informe completo.
+        var ownIds = orders.Select(o => o.Id).ToHashSet();
+        var foeBattleOrderIds = new List<string>();
+        foreach (var e in myEvents)
+        {
+            if (e.Type != "battle" && e.Type != "duel") continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(e.Data);
+                var root = doc.RootElement;
+                var def = root.TryGetProperty("defenderNationId", out var d) ? d.GetString() : null;
+                var oid = root.TryGetProperty("orderId", out var o) ? o.GetString() : null;
+                if (def == nation.Id && oid != null && !ownIds.Contains(oid) && !foeBattleOrderIds.Contains(oid))
+                    foeBattleOrderIds.Add(oid);
+            }
+            catch { }
+        }
+        var foeOrders = foeBattleOrderIds.Count == 0
+            ? new List<Domain.Entities.Order>()
+            : await _db.Orders.Include(o => o.Character)
+                .Where(o => foeBattleOrderIds.Contains(o.Id)).ToListAsync();
+        var ownBattleIds = orders.Where(o => IsRealBattle(o)).Select(o => o.Id).ToHashSet();
+        sections.Add(new
+        {
+            key = "battles",
+            title = L("Battle Reports", "Reportes de batallas"),
+            entries = orders
+                .Where(o => IsRealBattle(o))
+                .Select(o => new
                 {
-                    key = "nation",
-                    title = L("Nation: ", "Nación: ") + nation.Name,
-                    nation = nation.Name,
-                    allegiance = nation.Allegiance,
-                    entries = new object[]
-                    {
-                        new { category = "resources", detail = $"{L("Gold", "Oro")}: {nation.Gold}, {L("Food", "Comida")}: {nation.Food}, {L("Timber", "Madera")}: {nation.Timber}, {L("Steel", "Acero")}: {nation.Steel}, {L("Mounts", "Monturas")}: {nation.Mounts}" },
-                        new { category = "armies", detail = FormatArmies(nation.Armies) },
-                        new { category = "pcs", detail = string.Join("; ", nation.PopulationCentres.Select(pc => pc.Name + " (" + pc.Size + ")")) }
-                    }
-                });
-            }
-        }
+                    character = o.Character?.Name,
+                    code = o.Code,
+                    result = o.Result,
+                    side = "attack"
+                })
+                .Concat(foeOrders.Select(o => new
+                {
+                    character = o.Character?.Name,
+                    code = o.Code,
+                    result = o.Result,
+                    side = "defense"
+                })).ToList()
+        });
 
-        // ── ECONOMÍA (siempre todas las naciones) ──
-        var economyResults = allResults.Where(r => r.TryGetValue("type", out var t) && t.GetString() == "economy").ToList();
-        if (economyResults.Any())
+        // 6. Especiales (eventos, encuentros, mandos; SIN mensajes de órdenes).
+        sections.Add(new
         {
-            var economyEntries = economyResults.Select(r => new
+            key = "specials",
+            title = L("Special Messages", "Mensajes especiales"),
+            entries = BuildSpecials(mine, myEvents, encounters, armyIds).Cast<object>().ToList()
+        });
+
+        // 7. Órdenes por personaje: el combate real (duelo incluido) ya sale
+        // entero en batallas, aquí va resumido para no duplicarlo.
+        var orderNum = 0;
+        var byCharacter = orders
+            .Select(o =>
             {
-                nation = r.TryGetValue("nation", out var n) ? n.GetString() : "?",
-                gold = r.TryGetValue("gold", out var g) ? g.GetInt32() : 0,
-                food = r.TryGetValue("food", out var f) ? f.GetInt32() : 0,
-                tax = r.TryGetValue("tax", out var tx) ? tx.GetInt32() : 0,
-                message = r.TryGetValue("message", out var m) ? m.GetString() : ""
-            }).ToList();
-            sections.Add(new { key = "economy", title = L("Economy", "Economía"), entries = economyEntries });
-        }
-
-        // ── HAMBRE ──
-        var hungerResults = allResults.Where(r => r.TryGetValue("type", out var t) && t.GetString() == "hunger").ToList();
-        if (hungerResults.Any())
+                orderNum++;
+                var inBattles = ownBattleIds.Contains(o.Id);
+                return new
+                {
+                    character = o.Character?.Name ?? "?",
+                    orderNum,
+                    code = o.Code,
+                    parameters = o.Parameters,
+                    status = o.Status,
+                    result = inBattles ? BattleSummary(o.Result) : o.Result,
+                    summarized = inBattles,
+                    success = o.Status == "resolved"
+                };
+            })
+            .GroupBy(o => o.character)
+            .OrderBy(g => g.Key)
+            .Select(g => new { character = g.Key, orders = g.ToList() })
+            .ToList();
+        sections.Add(new
         {
-            var hungerEntries = hungerResults.Select(r => new
-            {
-                nation = r.TryGetValue("nation", out var n) ? n.GetString() : "?",
-                army = r.TryGetValue("army", out var a) ? a.GetString() : "?",
-                message = r.TryGetValue("message", out var m) ? m.GetString() : ""
-            }).ToList();
-            sections.Add(new { key = "famine", title = L("Famine", "Hambruna"), entries = hungerEntries });
-        }
-
-        // ── ÓRDENES POR TIPO ──
-        var orderResults = allResults.Where(r => r.ContainsKey("orderId")).ToList();
-
-        // Movimiento (codes 810-870)
-        var movementOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && c.GetInt32() >= 810 && c.GetInt32() <= 870).ToList();
-        if (movementOrders.Any())
-        {
-            var entries = movementOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "movement", title = L("Movement", "Movimiento"), entries });
-        }
-
-        // Combate (codes 230-260)
-        var combatOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && c.GetInt32() >= 230 && c.GetInt32() <= 260).ToList();
-        if (combatOrders.Any())
-        {
-            var entries = combatOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "combat", title = L("Combat", "Combate"), entries });
-        }
-
-        // Reclutamiento (codes 400-448)
-        var recruitOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && c.GetInt32() >= 400 && c.GetInt32() <= 448).ToList();
-        if (recruitOrders.Any())
-        {
-            var entries = recruitOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "recruitment", title = L("Recruitment", "Reclutamiento"), entries });
-        }
-
-        // Economía/mercado (codes 300-375)
-        var econOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && c.GetInt32() >= 300 && c.GetInt32() <= 375).ToList();
-        if (econOrders.Any())
-        {
-            var entries = econOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "econ", title = L("Economic Orders", "Órdenes económicas"), entries });
-        }
-
-        // Magia (codes 120, 225, 330, 700-710, 825, 940)
-        var magicCodes = new[] { 120, 225, 330, 700, 705, 710, 825, 940 };
-        var magicOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && magicCodes.Contains(c.GetInt32())).ToList();
-        if (magicOrders.Any())
-        {
-            var entries = magicOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "magic", title = L("Magic", "Magia"), entries });
-        }
-
-        // Otras órdenes
-        var handledCodes = new HashSet<int> { 100 };
-        foreach (var c in Enumerable.Range(810, 61)) handledCodes.Add(c);
-        foreach (var c in Enumerable.Range(230, 31)) handledCodes.Add(c);
-        foreach (var c in Enumerable.Range(400, 49)) handledCodes.Add(c);
-        foreach (var c in Enumerable.Range(300, 76)) handledCodes.Add(c);
-        foreach (var c in magicCodes) handledCodes.Add(c);
-        var otherOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && !handledCodes.Contains(c.GetInt32())).ToList();
-        if (otherOrders.Any())
-        {
-            var entries = otherOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "other", title = L("Other Orders", "Otras órdenes"), entries });
-        }
-
-        // Hold orders (auto-generated)
-        var holdOrders = orderResults.Where(r => r.TryGetValue("code", out var c) && c.GetInt32() == 100).ToList();
-        if (holdOrders.Any())
-        {
-            var entries = holdOrders.Select(r => OrderEntry(r)).ToList();
-            sections.Add(new { key = "hold", title = L("Auto-Hold (Inactive)", "Espera automática (inactivos)"), entries });
-        }
+            key = "orders",
+            title = L("Orders Given", "Órdenes dadas"),
+            entries = byCharacter.Cast<object>().ToList()
+        });
 
         return new
         {
-            turn = new { turn.Number, turn.Season, turn.Status, turn.Deadline, turn.ProcessedAt },
+            turn = new { turn.Id, turn.Number, turn.Season, turn.Status, turn.Deadline, turn.ProcessedAt },
+            game = new { game.Id, game.Name },
+            nation = new { nation.Id, nation.Name, nation.Allegiance },
             sections
         };
     }
 
-    private static string FormatArmies(System.Collections.Generic.ICollection<MEPBMmanager.Domain.Entities.Army> armies)
+    private static object BuildEconomy(Dictionary<string, JsonElement>? ledger)
     {
-        if (!armies.Any()) return "None";
-        return string.Join("; ", armies.Select(a =>
-            a.Name + ": HC=" + a.HeavyCavalry + " LC=" + a.LightCavalry + " HI=" + a.HeavyInfantry + " LI=" + a.LightInfantry + " Arch=" + a.Archers + " MAA=" + a.MenAtArms + " Morale=" + a.Morale +
-            " WR[HC=" + a.HCWeaponRank + "/LC=" + a.LCWeaponRank + "/HI=" + a.HIWeaponRank + "/LI=" + a.LIWeaponRank + "/A=" + a.ArcherWeaponRank + "/M=" + a.MAAWeaponRank + "]" +
-            " AR[HC=" + a.HCArmourRank + "/LC=" + a.LCArmourRank + "/HI=" + a.HIArmourRank + "/LI=" + a.LIArmourRank + "/A=" + a.ArcherArmourRank + "/M=" + a.MAAArmourRank + "]"));
+        if (ledger == null)
+            return new { nodata = true };
+        int Num(string key)
+        {
+            if (ledger.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.Number
+                && el.TryGetInt32(out var v)) return v;
+            return 0;
+        }
+        List<(object Row, int Money)> Moves(string key, string amountKey)
+        {
+            var list = new List<(object, int)>();
+            if (ledger.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var product = item.TryGetProperty("product", out var p) ? p.GetString() ?? "" : "";
+                    var amount = item.TryGetProperty("amount", out var a) && a.ValueKind == JsonValueKind.Number
+                        && a.TryGetInt32(out var av) ? av : 0;
+                    var money = item.TryGetProperty(amountKey, out var m) && m.ValueKind == JsonValueKind.Number
+                        && m.TryGetInt32(out var mv) ? mv : 0;
+                    list.Add((new { product, amount, money }, money));
+                }
+            }
+            return list;
+        }
+        Dictionary<string, int> Stocks(string key)
+        {
+            var dict = new Dictionary<string, int>();
+            if (ledger.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in el.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetInt32(out var v))
+                        dict[prop.Name] = v;
+                }
+            }
+            return dict;
+        }
+        var opening = Stocks("opening");
+        var closing = Stocks("closing");
+        var boughtMoves = Moves("marketBought", "spent");
+        var soldMoves = Moves("marketSold", "earned");
+        var bought = boughtMoves.Select(m => m.Row).ToList();
+        var sold = soldMoves.Select(m => m.Row).ToList();
+        var earned = soldMoves.Sum(m => m.Money);
+        var spent = boughtMoves.Sum(m => m.Money);
+        var income = Num("income");
+        var upkeep = Num("upkeep");
+        var netGold = closing.GetValueOrDefault("gold") - opening.GetValueOrDefault("gold");
+        // Cuadre: neto - ingresos + mantenimiento - ventas + compras = otras órdenes.
+        var otherOrders = netGold - income + upkeep - earned + spent;
+        string? forced = ledger.TryGetValue("forced", out var f) && f.ValueKind == JsonValueKind.String
+            ? f.GetString() : null;
+        var prod = new
+        {
+            timber = Num("prodTimber"), leather = Num("prodLeather"),
+            bronze = Num("prodBronze"), steel = Num("prodSteel")
+        };
+        return new
+        {
+            nodata = false,
+            income, upkeep, forced, taxRate = Num("taxRate"), foodUsed = Num("foodUsed"),
+            prod, marketBought = bought, marketSold = sold,
+            marketEarned = earned, marketSpent = spent, otherOrders,
+            opening, closing
+        };
+    }
+
+    private static List<object> BuildWarnings(Domain.Entities.Nation nation,
+        List<Dictionary<string, JsonElement>> mine, Dictionary<string, JsonElement>? ledger)
+    {
+        var warnings = new List<object>();
+        foreach (var pc in nation.PopulationCentres.Where(p => p.IsSieged).OrderBy(p => p.Name))
+            warnings.Add(new { kind = "sieged", name = pc.Name });
+        // Lealtad crítica (<=35): las aldeas/campamentos sanos están en 39-40/29-30,
+        // así que por debajo de 35 algo va mal (amenaza, asedio previo, impuestos...).
+        foreach (var pc in nation.PopulationCentres.Where(p => !p.IsSieged && p.Loyalty <= 35).OrderBy(p => p.Name))
+            warnings.Add(new { kind = "loyalty", name = pc.Name, size = pc.Size, loyalty = pc.Loyalty });
+        foreach (var r in mine.Where(r => r.TryGetValue("type", out var t)
+            && t.ValueKind == JsonValueKind.String && t.GetString() == "hunger"))
+        {
+            var army = r.TryGetValue("army", out var a) ? a.GetString() : null;
+            warnings.Add(new { kind = "hunger", name = army });
+        }
+        if (ledger != null && ledger.TryGetValue("forced", out var f)
+            && f.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(f.GetString()))
+            warnings.Add(new { kind = "forced", detail = f.GetString() });
+        if (nation.IsEliminated)
+            warnings.Add(new { kind = "eliminated" });
+        return warnings;
+    }
+
+    private static List<object> BuildSpecials(List<Dictionary<string, JsonElement>> mine,
+        List<Domain.Entities.GameEvent> myEvents,
+        List<Domain.Entities.Encounter> encounters,
+        HashSet<string> armyIds)
+    {
+        var list = new List<object>();
+        // Batallas y duelos fuera: ya salen enteros en su sección (el evento
+        // solo existe para rescatar el informe del defensor).
+        foreach (var e in myEvents.Where(e => e.Type != "battle" && e.Type != "duel"))
+            list.Add(new { kind = "event", type = e.Type, data = e.Data });
+        foreach (var e in encounters)
+            list.Add(new { kind = "encounter", locationHex = e.LocationHex, type = e.Type, description = e.Description, result = e.Result });
+        foreach (var r in mine.Where(r => r.TryGetValue("type", out var t)
+            && t.ValueKind == JsonValueKind.String && t.GetString() == "commander"))
+        {
+            var army = r.TryGetValue("armyId", out var a) ? a.GetString() : null;
+            if (army == null || !armyIds.Contains(army)) continue;
+            var message = r.TryGetValue("message", out var m) ? m.GetString() : "";
+            list.Add(new { kind = "commander", message });
+        }
+        return list;
+    }
+
+    private static bool IsMine(Dictionary<string, JsonElement> r, Domain.Entities.Nation nation)
+    {
+        if (r.TryGetValue("nation", out var n) && n.ValueKind == JsonValueKind.String)
+            return n.GetString() == nation.Name;
+        if (r.TryGetValue("nationId", out var id) && id.ValueKind == JsonValueKind.String)
+            return id.GetString() == nation.Id;
+        return false;
     }
 
     private static List<Dictionary<string, JsonElement>> ParseResults(string content)
     {
         try
         {
-            var doc = JsonDocument.Parse(content);
+            using var doc = JsonDocument.Parse(content);
             var root = doc.RootElement;
-
-            if (root.TryGetProperty("results", out var resultsArr) && resultsArr.ValueKind == JsonValueKind.Array)
+            if (root.TryGetProperty("results", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
                 var list = new List<Dictionary<string, JsonElement>>();
-                foreach (var item in resultsArr.EnumerateArray())
+                foreach (var item in arr.EnumerateArray())
                 {
                     var dict = new Dictionary<string, JsonElement>();
                     foreach (var prop in item.EnumerateObject())
-                    {
-                        dict[prop.Name] = prop.Value;
-                    }
+                        dict[prop.Name] = prop.Value.Clone();
                     list.Add(dict);
                 }
                 return list;
             }
         }
         catch { }
-        return new List<Dictionary<string, JsonElement>>();
+        return new();
+    }
+
+    private static Dictionary<string, JsonElement>? FindLedger(string content, Domain.Entities.Nation nation)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(content);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("nationLedger", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return null;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                if (item.TryGetProperty("nationId", out var id) && id.GetString() == nation.Id)
+                {
+                    var dict = new Dictionary<string, JsonElement>();
+                    foreach (var prop in item.EnumerateObject())
+                        dict[prop.Name] = prop.Value.Clone();
+                    return dict;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    // Match exacto: el Data es JSON ({"nationId":"..."}) o texto con el nombre.
+    // Contains(nation.Name) mezclaba ("Gondor" en "Northern Gondor").
+    private static bool EventMentionsNation(string data, Domain.Entities.Nation nation)
+    {
+        if (string.IsNullOrEmpty(data)) return false;
+        if (data.Contains(nation.Id)) return true;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                var value = prop.Value.GetString();
+                if (value == nation.Id || value == nation.Name) return true;
+            }
+            return false;
+        }
+        catch
+        {
+            // Data no-JSON: solo match si el nombre aparece como palabra completa.
+            return data.Split(' ', ',', ';', ':', '"', '{', '}', '[', ']')
+                .Any(token => token == nation.Name);
+        }
     }
 }

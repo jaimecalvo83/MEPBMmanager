@@ -28,6 +28,10 @@ public sealed partial class OrderEstimateService
             425 => RetireValue(scope),
             470 => StoreCapacity(scope),
             310 or 315 or 320 or 325 => MarketCosts(code, scope),
+            490 => BridgeCost(scope),
+            550 => ImprovePCCost(scope),
+            948 => CaravanCosts(scope),
+            960 or 965 => CostEstimate.Empty,
             _ => CostEstimate.Empty,
         };
         if (scope.Lang == "es")
@@ -70,8 +74,8 @@ public sealed partial class OrderEstimateService
 
     private static CostEstimate ShipCosts(EstimateScope scope)
     {
-        var army = scope.SourceArmy();
-        var pc = army == null ? null : scope.OwnPopulationAt(army.LocationHex);
+        var hex = scope.ResolveArmy()?.LocationHex ?? scope.EffectiveLocation;
+        var pc = hex == null ? null : scope.OwnPopulationAt(hex);
         if (pc == null || (!pc.HasPort && !pc.HasHarbour)) return CostEstimate.Empty;
         var timberEach = NationAbilities.ShipTimberCost(scope.Nation.Name);
         var max = Math.Min(scope.Nation.Timber / timberEach, scope.Nation.Gold / 1000);
@@ -86,7 +90,7 @@ public sealed partial class OrderEstimateService
     private static CostEstimate WarMachineCosts(EstimateScope scope)
     {
         var army = scope.SourceArmy();
-        if (army == null || scope.OwnPopulationAt(army.LocationHex) == null) return CostEstimate.Empty;
+        if (army == null || scope.ForgePopulationAt(army.LocationHex) == null) return CostEstimate.Empty;
         var nation = scope.Nation;
         var max = Math.Min(nation.Gold / 50, Math.Min(nation.Timber / 10, nation.Steel / 5));
         var amount = Math.Min(scope.Number("amount", max), max);
@@ -101,7 +105,7 @@ public sealed partial class OrderEstimateService
     private static CostEstimate ForgeCosts(int code, EstimateScope scope)
     {
         var army = scope.SourceArmy();
-        if (army == null || scope.OwnPopulationAt(army.LocationHex) == null) return CostEstimate.Empty;
+        if (army == null || scope.ForgePopulationAt(army.LocationHex) == null) return CostEstimate.Empty;
         var nation = scope.Nation;
         var max = code == 444
             ? Math.Min(nation.Gold / 5, Math.Min(nation.Leather / 5, nation.Steel / 2))
@@ -119,7 +123,7 @@ public sealed partial class OrderEstimateService
         if (army == null) return CostEstimate.Empty;
         var material = (scope.Text("material") ?? "bronze").ToLower();
         var present = TotalTroops(army);
-        var asked = TroopCodes.Sum(p => scope.Number(p.Short));
+        var asked = TroopCodes.Where(p => code != 370 || p.Short != "ar").Sum(p => scope.Number(p.Short));
         var amount = Math.Min(asked <= 0 ? present : asked, present);
         var materialUnits = Math.Max(1, (amount + 99) / 100);
 
@@ -170,6 +174,26 @@ public sealed partial class OrderEstimateService
         _ => new CostEstimate(new Dictionary<string, int> { ["gold"] = 5000 }, null, null),
     };
 
+    private static CostEstimate ImprovePCCost(EstimateScope scope)
+    {
+        var pc = scope.OwnPopulationAt(scope.EffectiveLocation);
+        if (pc == null) return CostEstimate.Empty;
+        var cost = pc.Size.ToLower() switch
+        {
+            "camp" => 2000, "village" => 4000, "town" => 6000, "major town" => 8000, _ => 10000
+        };
+        return new CostEstimate(new Dictionary<string, int> { ["gold"] = cost }, null, null);
+    }
+
+    private static CostEstimate BridgeCost(EstimateScope scope)
+    {
+        var tile = scope.TileAt(scope.Text("hex") ?? scope.EffectiveLocation ?? "");
+        if (tile == null || (!tile.HasMajorRiver && !tile.HasMinorRiver)) return CostEstimate.Empty;
+        return tile.HasMajorRiver
+            ? new CostEstimate(new Dictionary<string, int> { ["timber"] = 10000, ["gold"] = 5000 }, null, null)
+            : new CostEstimate(new Dictionary<string, int> { ["timber"] = 5000, ["gold"] = 2500 }, null, null);
+    }
+
     private static CostEstimate HireCosts(EstimateScope scope)
     {
         var costs = new Dictionary<string, int>
@@ -216,6 +240,14 @@ public sealed partial class OrderEstimateService
         return new CostEstimate(new Dictionary<string, int>(), pc.Stores, null);
     }
 
+    // Sin cantidad no se calcula nada (aunque haya capacidad): el máx
+    // orientativo se sigue devolviendo para el botón de máximo.
+    private static CostEstimate CaravanCosts(EstimateScope scope)
+    {
+        if (!scope.HasNumeric("amount")) return CostEstimate.Empty;
+        return new CostEstimate(new Dictionary<string, int> { ["gold"] = scope.Number("amount", 0) * 5 }, null, null);
+    }
+
     private static CostEstimate MarketCosts(int code, EstimateScope scope)
     {
         var product = scope.Text("product") ?? "";
@@ -224,25 +256,41 @@ public sealed partial class OrderEstimateService
         var used = scope.Used;
         if (code is 310 or 315)
         {
-            var (_, baseBuy) = TurnProcessor.MarketRate(canonical);
+            var (forecastBuy, forecastSell) = scope.MarketForecastPrices(canonical);
+            // 310 puja (suelo: sell pronosticado); 315 compra a buy pronosticado.
+            var floor = code == 310 ? forecastSell : forecastBuy;
             var buy = code == 310
-                ? Math.Max(NationAbilities.MarketBuyPrice(nation.Name, baseBuy), scope.Number("price", NationAbilities.MarketBuyPrice(nation.Name, baseBuy)))
-                : NationAbilities.MarketBuyPrice(nation.Name, baseBuy);
-            var poolLeft = Math.Max(0, TurnProcessor.MarketBuyPoolFor(canonical) - (used?.BuyByProduct.GetValueOrDefault(canonical) ?? 0));
-            var max = Math.Min(nation.Gold / Math.Max(1, buy), poolLeft);
+                ? Math.Max(NationAbilities.MarketBuyPrice(nation.Name, floor), scope.Number("price", NationAbilities.MarketBuyPrice(nation.Name, floor)))
+                : NationAbilities.MarketBuyPrice(nation.Name, floor);
+            var poolTotal = TurnProcessor.MarketBuyPoolFor(canonical);
+            var maxFromPool = code == 310 ? poolTotal / 10 : poolTotal;
+            if (maxFromPool < 1) maxFromPool = 1;
+            var max = Math.Min(nation.Gold / Math.Max(1, buy), maxFromPool);
+            // Sin cantidad (y en la 310 sin precio, que ya es obligatorio)
+            // no se calcula nada, aunque haya capacidad y máx.
+            if (!scope.HasNumeric("amount") || (code == 310 && !scope.HasNumeric("price")))
+                return new CostEstimate(new Dictionary<string, int>(), max, null);
             var amount = Math.Min(scope.Number("amount", max), max);
             return new CostEstimate(new Dictionary<string, int> { ["gold"] = amount * buy }, max, null);
         }
-        var (_, baseSell) = TurnProcessor.MarketRate(canonical);
+        var (_, baseSell) = scope.MarketForecastPrices(canonical);
         var sell = NationAbilities.MarketSellPrice(nation.Name, baseSell);
         var stock = EstimateScope.StockLevel(nation, canonical);
         var sellCapLeft = TurnProcessor.MarketSellCapGold() - (used?.SellGoldUsed ?? 0);
         if (code == 320)
         {
-            var amount = Math.Min(scope.Number("amount", stock), stock);
-            return new CostEstimate(new Dictionary<string, int> { [canonical] = amount }, stock,
+            var poolTotal = TurnProcessor.MarketBuyPoolFor(canonical);
+            var maxFromPool = poolTotal / 10;
+            if (maxFromPool < 1) maxFromPool = 1;
+            var max = Math.Min(stock, maxFromPool);
+            if (!scope.HasNumeric("amount"))
+                return new CostEstimate(new Dictionary<string, int>(), max, null);
+            var amount = Math.Min(scope.Number("amount", stock), max);
+            return new CostEstimate(new Dictionary<string, int> { [canonical] = amount }, max,
                 Math.Max(0, Math.Min(amount * sell, sellCapLeft)));
         }
+        if (!scope.HasNumeric("percentage"))
+            return new CostEstimate(new Dictionary<string, int>(), stock, null);
         var pct = scope.Number("percentage", 100);
         pct = Math.Clamp(pct, 0, 100);
         var allAmount = stock * pct / 100;

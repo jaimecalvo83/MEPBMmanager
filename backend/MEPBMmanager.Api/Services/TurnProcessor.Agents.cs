@@ -16,7 +16,7 @@ public sealed partial class TurnProcessor
     {
         var ch = order.Character;
         if (ch == null) return MakeResult(order, "No character", false);
-        var enc = _db.Encounters.FirstOrDefault(e => !e.IsResolved && e.LocationHex == ch.LocationHex &&
+        var enc = _db.Encounters.FirstOrDefault(e => e.GameId == order.GameId && !e.IsResolved && e.LocationHex == ch.LocationHex &&
                                                      (e.CharacterId == ch.Id || e.CharacterId == null));
         if (enc == null) return MakeResult(order, "No encounter to react to here", false);
 
@@ -45,7 +45,7 @@ public sealed partial class TurnProcessor
     {
         var ch = order.Character;
         if (ch == null) return MakeResult(order, "No character", false);
-        var enc = _db.Encounters.FirstOrDefault(e => !e.IsResolved && e.LocationHex == ch.LocationHex &&
+        var enc = _db.Encounters.FirstOrDefault(e => e.GameId == order.GameId && !e.IsResolved && e.LocationHex == ch.LocationHex &&
                                                      (e.CharacterId == ch.Id || e.CharacterId == null));
         if (enc == null) return MakeResult(order, "No encounter to investigate here", false);
 
@@ -218,18 +218,100 @@ public sealed partial class TurnProcessor
     }
 
 
-    private object ProcessUncoverSecrets(Order order, Dictionary<string, JsonElement> parameters)
+    // Informe combinado de un hex: ejércitos, PCs (marcando ocultos) y
+    // personajes extranjeros. Lo usan 910/915/925 y el scry con artefacto.
+    private static List<string> ScoutIntelAt(Game game, string ownNationId, string hex)
+    {
+        var items = new List<string>();
+        foreach (var army in game.Nations.Where(n => n.Id != ownNationId)
+            .SelectMany(n => n.Armies).Where(a => a.LocationHex == hex))
+            items.Add($"army {army.Name} ({army.Nation?.Name ?? "?"}) ~{army.HeavyCavalry + army.LightCavalry + army.HeavyInfantry + army.LightInfantry + army.Archers + army.MenAtArms} troops");
+        foreach (var navy in game.Nations.Where(n => n.Id != ownNationId)
+            .SelectMany(n => n.Navies).Where(v => v.LocationHex == hex))
+            items.Add($"navy ({navy.Nation?.Name ?? "?"}) {navy.Warships} warships, {navy.Transports} transports");
+        foreach (var pc in game.Nations.Where(n => n.Id != ownNationId)
+            .SelectMany(n => n.PopulationCentres).Where(p => p.LocationHex == hex))
+            items.Add($"PC {pc.Name} ({pc.Nation?.Name ?? "?"}, {pc.Size}){(pc.IsHidden ? " [hidden]" : "")}");
+        foreach (var ch in game.Nations.Where(n => n.Id != ownNationId)
+            .SelectMany(n => n.Characters).Where(c => c.LocationHex == hex && !c.IsDead))
+            items.Add($"{ch.Name} ({ch.Nation?.Name ?? "?"})");
+        return items;
+    }
+
+
+    private object ProcessUncoverSecrets(Order order, Dictionary<string, JsonElement> p, Game game)
     {
         if (order.Character == null) return MakeResult(order, "No character", false);
         var eff = NationAbilities.UncoverSkill(order.Nation?.Name, order.Character.EmissarySkill);
         var roll = eff + _rng.Next(1, 7);
-        var success = roll >= 12;
+        if (roll < 12)
+        {
+            order.Status = "resolved";
+            order.Result = $"No secrets found (roll {roll})";
+            return MakeResult(order, order.Result);
+        }
+        var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character.LocationHex ?? "");
+        // Foco: dada en un PC extranjero, los secretos son de esa nación.
+        var focusNationId = game.Nations.SelectMany(n => n.PopulationCentres)
+            .FirstOrDefault(pc => pc.LocationHex == hex && pc.NationId != order.NationId && !pc.IsHidden)?.NationId;
+        var count = Math.Min(4, 1 + eff / 30);
+        var secrets = CollectSecrets(game, order.NationId, focusNationId).Take(count).ToList();
+        for (var i = 0; i < secrets.Count; i += 2)
+        {
+            if (_rumourCoverNationIds.Contains(secrets[i].NationId))
+                secrets[i] = secrets[i] with { Text = FalseSecretText(secrets[i].NationName, i) };
+        }
         order.Status = "resolved";
-        order.Result = success
-            ? $"Secrets uncovered (roll {roll})"
+        order.Result = secrets.Count > 0
+            ? $"Secrets uncovered (roll {roll}): {string.Join("; ", secrets.Select(s => s.Text))}"
             : $"No secrets found (roll {roll})";
         return MakeResult(order, order.Result);
     }
+
+    private sealed record Secret(string NationId, string NationName, string Text);
+
+    // Secretos reales por rango: primero los PCs extranjeros grandes, luego
+    // ejércitos y personajes. Orden determinista (tamaño, nombre).
+    private static List<Secret> CollectSecrets(Game game, string ownNationId, string? focusNationId)
+    {
+        var foreigners = game.Nations.Where(n => n.Id != ownNationId
+            && (focusNationId == null || n.Id == focusNationId)).ToList();
+        var secrets = new List<Secret>();
+        foreach (var pc in foreigners.SelectMany(n => n.PopulationCentres)
+            .Where(p => !p.IsHidden).OrderByDescending(p => PcSizeRank(p.Size)).ThenBy(p => p.Name))
+            secrets.Add(new Secret(pc.NationId, pc.Nation?.Name ?? "?",
+                $"PC {pc.Name} ({pc.Nation?.Name ?? "?"}) at {pc.LocationHex}, {pc.Size}"));
+        foreach (var army in foreigners.SelectMany(n => n.Armies).OrderBy(a => a.Name))
+            secrets.Add(new Secret(army.NationId, army.Nation?.Name ?? "?",
+                $"army {army.Name} ({army.Nation?.Name ?? "?"}) at {army.LocationHex}"));
+        foreach (var ch in foreigners.SelectMany(n => n.Characters)
+            .Where(c => !c.IsDead).OrderBy(c => c.Name))
+            secrets.Add(new Secret(ch.NationId, ch.Nation?.Name ?? "?",
+                $"{ch.Name} ({ch.Nation?.Name ?? "?"}) at {ch.LocationHex}"));
+        return secrets;
+    }
+
+    private static int PcSizeRank(string? size) => (size ?? "").ToLower() switch
+    {
+        "camp" => 0,
+        "village" => 1,
+        "town" => 2,
+        "major town" => 3,
+        "city" => 4,
+        "fortress" => 5,
+        "citadel" => 6,
+        _ => -1
+    };
+
+    // Rumor falso indistinguible (canon 580): la víctima no lo distingue del
+    // resto en su informe; solo cotejando con la realidad se cae.
+    private static string FalseSecretText(string nationName, int index) => (index % 4) switch
+    {
+        0 => $"Rumours of {nationName} war parties massing",
+        1 => $"Tales of a hidden {nationName} camp",
+        2 => $"Whispers of {nationName} agents abroad",
+        _ => $"A traveller swears {nationName} ships sail at dawn"
+    };
 
 
     private object ProcessScoutArmy(Order order, Dictionary<string, JsonElement> p, Game game)
@@ -308,6 +390,87 @@ public sealed partial class TurnProcessor
     }
 
 
+    // ── 600 CONTRAESPIONAJE: guardia en el hex + delata agentes enemigos ──
+
+    private object ProcessCounterEspionage(Order order, Dictionary<string, JsonElement> p, Game game)
+    {
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        var hex = order.Character.LocationHex ?? "";
+        var roll = order.Character.AgentSkill + _rng.Next(1, 7);
+        if (roll < 12)
+        {
+            order.Status = "resolved";
+            order.Result = $"Counter-espionage at {hex}: no enemy activity found (roll {roll})";
+            return MakeResult(order, order.Result);
+        }
+        _counterSpyHexes.Add((hex, order.NationId));
+        var spotted = game.Nations.Where(n => n.Id != order.NationId)
+            .SelectMany(n => n.Characters)
+            .Where(c => c.LocationHex == hex && !c.IsDead && !c.IsKidnapped && c.AgentSkill > 0)
+            .Select(c => $"{c.Name} ({c.Nation?.Name ?? "?"})").ToList();
+        order.Status = "resolved";
+        order.Result = spotted.Count > 0
+            ? $"Counter-espionage watch at {hex} (roll {roll}): spotted {string.Join(", ", spotted)}"
+            : $"Counter-espionage watch at {hex} (roll {roll})";
+        return MakeResult(order, order.Result);
+    }
+
+    // Penalización por vigilancia contraespía de otra nación en el hex.
+    private int CounterSpyPenalty(string? hex, string? attackerNationId)
+    {
+        if (string.IsNullOrEmpty(hex) || string.IsNullOrEmpty(attackerNationId)) return 0;
+        return _counterSpyHexes.Any(g => g.Hex == hex && g.NationId != attackerNationId) ? 10 : 0;
+    }
+
+
+    // ── 910 ÁREA / 915 HEX: informe combinado del hex (agente) ──
+
+    private object ProcessScoutArea(Order order, Dictionary<string, JsonElement> p, Game game)
+    {
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character.LocationHex ?? "");
+        if (!IsLandHex(order.GameId, order.Character.LocationHex))
+            return MakeResult(order, "Must be on land", false);
+        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 910, order.Character.AgentSkill, order.Character.CommandSkill);
+        var roll = eff + _rng.Next(1, 7);
+        if (roll < 10)
+        {
+            order.Status = "resolved";
+            order.Result = $"Scout area at {hex}: nothing found (roll {roll})";
+            return MakeResult(order, order.Result);
+        }
+        var intel = ScoutIntelAt(game, order.NationId, hex);
+        order.Status = "resolved";
+        order.Result = intel.Count > 0
+            ? $"Scout area at {hex} (roll {roll}): {string.Join("; ", intel)}"
+            : $"Scout area at {hex}: nothing (roll {roll})";
+        return MakeResult(order, order.Result);
+    }
+
+
+    private object ProcessScoutHex(Order order, Dictionary<string, JsonElement> p, Game game)
+    {
+        if (order.Character == null) return MakeResult(order, "No character", false);
+        var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character.LocationHex ?? "");
+        if (!IsLandHex(order.GameId, order.Character.LocationHex))
+            return MakeResult(order, "Must be on land", false);
+        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 915, order.Character.AgentSkill, order.Character.CommandSkill);
+        var roll = eff + _rng.Next(1, 7);
+        if (roll < 12)
+        {
+            order.Status = "resolved";
+            order.Result = $"Scout hex at {hex}: nothing found (roll {roll})";
+            return MakeResult(order, order.Result);
+        }
+        var intel = ScoutIntelAt(game, order.NationId, hex);
+        order.Status = "resolved";
+        order.Result = intel.Count > 0
+            ? $"Scout hex at {hex} (roll {roll}): {string.Join("; ", intel)}"
+            : $"Scout hex at {hex}: nothing (roll {roll})";
+        return MakeResult(order, order.Result);
+    }
+
+
     private object ProcessGuardLocation(Order order, Dictionary<string, JsonElement> p, Game game)
     {
         if (order.Character == null) return MakeResult(order, "No character", false);
@@ -350,17 +513,19 @@ public sealed partial class TurnProcessor
         if (target.LocationHex != order.Character.LocationHex)
             return MakeResult(order, "Target must be at the same location", false);
         var effA = NationAbilities.AssassinSkill(order.Nation?.Name, order.Character.AgentSkill);
-        var roll = effA + _rng.Next(1, 7);
+        var spyPenalty = CounterSpyPenalty(target.LocationHex, order.NationId);
+        var roll = effA + _rng.Next(1, 7) - spyPenalty;
+        var watched = spyPenalty > 0 ? " [counter-espionage -10]" : "";
         if (roll >= 12)
         {
             target.Health = 0; target.IsDead = true;
-            order.Status = "resolved"; order.Result = $"Assassination succeeded: {target.Name} is dead (roll {roll})";
+            order.Status = "resolved"; order.Result = $"Assassination succeeded: {target.Name} is dead (roll {roll}){watched}";
         }
         else
         {
             var dmg = _rng.Next(10, 40);
             target.Health = Math.Max(0, target.Health - dmg);
-            order.Status = "resolved"; order.Result = $"Assassination failed (roll {roll}): {target.Name} took {dmg} damage";
+            order.Status = "resolved"; order.Result = $"Assassination failed (roll {roll}): {target.Name} took {dmg} damage{watched}";
         }
         return MakeResult(order, order.Result);
     }
@@ -417,9 +582,10 @@ public sealed partial class TurnProcessor
         if (art == null) return MakeResult(order, "Artifact not found", false);
         if (art.HeldByCharacterId == order.Character?.Id)
             return MakeResult(order, "You already hold it", false);
+        Character? holder = null;
         if (art.HeldByCharacterId != null)
         {
-            var holder = game.Nations.SelectMany(n => n.Characters).FirstOrDefault(c => c.Id == art.HeldByCharacterId);
+            holder = game.Nations.SelectMany(n => n.Characters).FirstOrDefault(c => c.Id == art.HeldByCharacterId);
             if (holder == null) return MakeResult(order, "Holder not found", false);
             if (holder.NationId == order.NationId)
                 return MakeResult(order, "Target must belong to another nation", false);
@@ -434,6 +600,12 @@ public sealed partial class TurnProcessor
                 .FirstOrDefault(x => x.LocationHex == art.LocationHex);
             if (pc != null && (pc.IsHidden || pc.NationId == order.NationId))
                 return MakeResult(order, "Artifact must lie in a visible foreign population centre", false);
+        }
+        if (CounterSpyPenalty(holder?.LocationHex ?? art.LocationHex, order.NationId) > 0)
+        {
+            var sroll = (order.Character?.AgentSkill ?? 0) + _rng.Next(1, 7) - 10;
+            if (sroll < 14)
+                return MakeResult(order, $"Counter-espionage foiled the theft (roll {sroll})", false);
         }
         art.NationId = order.NationId;
         art.HeldByCharacterId = order.Character?.Id;
@@ -453,6 +625,12 @@ public sealed partial class TurnProcessor
         var pc = game.Nations.SelectMany(n => n.PopulationCentres)
             .FirstOrDefault(x => x.LocationHex == order.Character?.LocationHex && x.NationId == victim.Id);
         if (pc == null || pc.IsHidden) return MakeResult(order, "Need a visible foreign population centre at your hex", false);
+        if (CounterSpyPenalty(order.Character?.LocationHex, order.NationId) > 0)
+        {
+            var sroll = (order.Character?.AgentSkill ?? 0) + _rng.Next(1, 7) - 10;
+            if (sroll < 14)
+                return MakeResult(order, $"Counter-espionage foiled the theft (roll {sroll})", false);
+        }
         var amt = Math.Min(victim.Gold, Math.Max(0, aEl.GetInt32()));
         victim.Gold -= amt; order.Nation.Gold += amt;
         order.Status = "resolved"; order.Result = $"Stole {amt} gold from {victim.Name}";

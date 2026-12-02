@@ -115,10 +115,12 @@ public sealed partial class OrderEstimateService
     private static OrderFieldSpecDto Flag(string key, string label) =>
         new(key, label, "flag", false);
 
-    private static readonly List<OrderFieldOptionDto> TacticOptions = new()
+    // Nombres de la wiki (best/worst del motor coinciden): el valor sigue el código.
+    private static List<OrderFieldOptionDto> TacticOptions(string? lang) => new()
     {
-        new("ch", "ch"), new("su", "su"), new("fl", "fl"),
-        new("hr", "hr"), new("am", "am"), new("st", "st")
+        new("ch", OrderTexts.Get(lang, "opt.tactic-ch")), new("su", OrderTexts.Get(lang, "opt.tactic-su")),
+        new("fl", OrderTexts.Get(lang, "opt.tactic-fl")), new("hr", OrderTexts.Get(lang, "opt.tactic-hr")),
+        new("am", OrderTexts.Get(lang, "opt.tactic-am")), new("st", OrderTexts.Get(lang, "opt.tactic-st"))
     };
     private static List<OrderFieldOptionDto> AllegianceOptions(string? lang) => new()
     {
@@ -169,7 +171,7 @@ public sealed partial class OrderEstimateService
         return code switch
         {
             175 => new() { Sel("allegiance", L("label.allegiance"), AllegianceOptions(lang)) },
-            180 or 185 => new() { Sel("nationId", L("label.nation"), scope.AllNations()) },
+            180 or 185 => new() { Sel("nationId", L("label.nation"), scope.OtherNations()) },
             690 => new() { Sel("nationId", L("label.victim-nation"), scope.AllNations()), Num("amount", L("label.gold-amount"), min: 1) },
             210 or 615 or 620 => new() { Sel("targetId", L("label.target-character"), scope.CharacterOptions(foesAtLocation)) },
             225 => new() { Sel("spellId", L("label.spell"), scope.KnownSpellOptions(SpellType.Combat)) },
@@ -178,13 +180,16 @@ public sealed partial class OrderEstimateService
                 Sel("targetId", L("label.target-character-same-hex-empty-self"), scope.CharacterOptions(scope.Game.Nations
                     .SelectMany(n => n.Characters).Where(c => !c.IsDead && c.LocationHex == scope.EffectiveLocation)), req: false) },
             705 => new() { Sel("spellId", L("label.spell-empty-random-research"), scope.ResearchableSpellOptions(), req: false) },
-            230 or 235 or 240 or 250 or 255 or 260 => new() { Sel("tactic", L("label.tactic"), TacticOptions, req: false) },
+            230 or 235 or 240 or 250 or 255 or 260 => new() { Sel("tactic", L("label.tactic"), TacticOptions(lang), req: false) },
             270 or 340 or 345 or 347 or 440 or 452 or 456
                 => new() { Num("amount", L("label.amount"), min: 1) },
             275 or 280 => new() { Num("warships", L("label.warships-empty-all"), req: false, min: 0), Num("transports", L("label.transports-empty-all"), req: false, min: 0) },
             300 => new() { Num("newRate", L("label.new-tax-rate"), min: 10, max: 80) },
             347 or 349 or 351 or 353 or 355 => new() { Sel("destArmyId", L("label.destination-army"), scope.ArmyOptions()), Num("amount", L("label.amount"), min: 1) },
-            370 or 375 => new List<OrderFieldSpecDto>(TroopAmountFields(scope).Prepend(
+            // 370: los arqueros no mejoran armas (reglamento), sin campo ar.
+            370 => new List<OrderFieldSpecDto>(TroopAmountFields(scope).Where(f => f.Key != "ar").Prepend(
+                Sel("material", L("label.material"), MaterialOptions(lang)))),
+            375 => new List<OrderFieldSpecDto>(TroopAmountFields(scope).Prepend(
                 Sel("material", L("label.material"), MaterialOptions(lang)))),
             400 or 404 or 408 or 412 => new() { Num("amount", L("label.troops"), min: 1),
                 Sel("weapons", L("label.weapon-material-bronze-steel-mithril"), MaterialOptions(lang).Where(m => m.Value == "bronze" || m.Value == "steel" || m.Value == "mithril").ToList()), Sel("armour", L("label.armour-material"), MaterialOptions(lang)) },
@@ -215,7 +220,8 @@ public sealed partial class OrderEstimateService
             360 => new() { Multi("artifactId", L("label.artifacts"), scope.HeldArtifacts()), Sel("targetId", L("label.to-character-same-hex"), scope.CharacterOptions(TransferableCharacters(scope))) },
             792 or 796 => new() { Multi("artifactId", L("label.artifacts-1-6"), scope.HeldArtifacts()) },
             700 => new() { Multi("spellId", L("label.spells-to-forget-1-6"), scope.KnownSpellOptionsForForget()) },
-            798 => new() { Num("amount", L("label.transports-to-pick-up"), min: 1) },
+            798 => new() { Sel("navyId", L("label.target-navy-same-hex"), scope.NavyOptions(uncommandedOnly: true)) },
+            357 => new() { Num("warships", L("label.warships"), req: false, min: 0), Num("transports", L("label.transports"), req: false, min: 0), Sel("navyId", L("label.target-navy-same-hex"), scope.NavyOptions()) },
             205 or 945 => new() { Sel("artifactId", L("label.artifact"), scope.HeldArtifacts()) },
             805 => new() { Sel("artifactId", L("label.movement-artifact"), scope.HeldArtifacts()), Hx("destination", L("label.destination-hex-empty-stay"), req: false) },
             935 => new() { Sel("artifactId", L("label.artifact"), scope.HeldArtifacts()), Hx("hex", L("label.hex-to-scry-empty-here"), req: false) },
@@ -228,9 +234,11 @@ public sealed partial class OrderEstimateService
             500 => new() { Sel("targetId", L("label.target-character-emissary-agent-same-hex"), scope.CharacterOptions(SkilledForeigners(scope))) },
             810 or 820 or 830 or 850 or 860 or 870 => new() { Txt("destination", L("label.destination-hex")), Flag("evasive", L("label.evasive")) },
             825 => new() { Sel("spellId", L("label.spell"), scope.KnownSpellOptions(SpellType.Movement)), Txt("destination", L("label.destination-hex")) },
-            310 => new() { Sel("product", L("label.product"), ProductOptions(lang)), Num("amount", L("label.amount"), min: 1), Num("price", L("label.bid-price-empty-market"), req: false, min: 1) },
-            315 or 320 => new() { Sel("product", L("label.product"), ProductOptions(lang)), Num("amount", L("label.amount"), min: 1) },
-            325 => new() { Sel("product", L("label.product"), ProductOptions(lang)), Num("percentage", L("label.percentage-of-stock"), min: 1, max: 100) },
+            310 => new() { Sel("product", L("label.product"), scope.MarketProductOptions()), Num("amount", L("label.amount"), min: 1), Num("price", L("label.bid-price-empty-market"), min: 1) },
+            315 => new() { Sel("product", L("label.product"), scope.MarketProductOptions()), Num("amount", L("label.amount"), min: 1) },
+            320 => new() { Sel("product", L("label.product"), scope.MarketProductOptions()), Num("amount", L("label.amount"), min: 1), Num("price", L("label.sell-price-empty-market"), min: 1) },
+            325 => new() { Sel("product", L("label.product"), scope.MarketProductOptions()), Num("percentage", L("label.percentage-of-stock"), min: 1, max: 100) },
+            960 or 965 => new() { Sel("product", L("label.product"), ProductOptions(lang)), Num("percentage", L("label.price-change-percentage"), min: 1, max: 10) },
             947 or 948 => new() { Sel("resource", L("label.resource"), ProductOptions(lang)), Num("amount", L("label.amount"), min: 1) },
             _ => new List<OrderFieldSpecDto>()
         };

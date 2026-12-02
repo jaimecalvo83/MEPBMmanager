@@ -18,8 +18,9 @@ public sealed partial class TurnProcessor
             return SpellUnknown(order, SpellType.Heal);
 
         if (!parameters.TryGetValue("spellId", out var sidEl)
-            || SpellCatalog.Get(sidEl.GetInt32()) is not { } def
-            || def.Type != SpellType.Heal || def.IsLost
+            || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
+            || def.Type != SpellType.Heal
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
             || !order.Character!.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known healing spell (spellId)", false);
 
@@ -62,8 +63,9 @@ public sealed partial class TurnProcessor
             return SpellUnknown(order, SpellType.Conjuring);
 
         if (!parameters.TryGetValue("spellId", out var sidEl)
-            || SpellCatalog.Get(sidEl.GetInt32()) is not { } def
-            || def.Type != SpellType.Conjuring || def.IsLost
+            || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
+            || def.Type != SpellType.Conjuring
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
             || !order.Character!.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known conjuring spell (spellId)", false);
 
@@ -146,8 +148,12 @@ public sealed partial class TurnProcessor
         }
         else
         {
-            order.Status = "resolved";
-            order.Result = $"{def.Name}: unimplemented (roll {roll})";
+            // Rama inalcanzable con el catálogo actual (los 6 conjuros están
+            // cubiertos): si el catálogo crece, falla en voz alta en vez de
+            // marcar resolved sin efecto (pérdida silenciosa).
+            order.Status = "failed";
+            order.Result = $"Conjuring spell {def.Name} is not implemented";
+            return MakeResult(order, order.Result, false);
         }
 
         return MakeResult(order, order.Result);
@@ -191,7 +197,7 @@ public sealed partial class TurnProcessor
         // Hechizo objetivo: parámetro spellId o uno aleatorio aún no conocido.
         // Los perdidos exigen acceso nacional (LOST_SPELL_<id>).
         SpellDefinition def;
-        if (parameters.TryGetValue("spellId", out var sidEl) && SpellCatalog.Get(sidEl.GetInt32()) is { } byId)
+        if (parameters.TryGetValue("spellId", out var sidEl) && SpellCatalog.Get(ParamInt(sidEl) ?? -1) is { } byId)
         {
             def = byId;
             if (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
@@ -214,12 +220,13 @@ public sealed partial class TurnProcessor
         if (order.Character.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, $"Already know {def.Name}");
 
+        // Aprendido = ya no perdido para él (IsLost marca olvidado, ver 700).
         order.Character.Spells.Add(new Spell
         {
             Id = Guid.NewGuid().ToString(),
             CharacterId = order.Character.Id,
             SpellId = def.Id,
-            IsLost = def.IsLost,
+            IsLost = false,
             IsKnown = true
         });
 
@@ -283,8 +290,9 @@ public sealed partial class TurnProcessor
             return SpellUnknown(order, SpellType.Lore);
 
         if (!parameters.TryGetValue("spellId", out var sidEl)
-            || SpellCatalog.Get(sidEl.GetInt32()) is not { } def
-            || def.Type != SpellType.Lore || def.IsLost
+            || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
+            || def.Type != SpellType.Lore
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
             || !order.Character!.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known lore spell (spellId)", false);
 
@@ -394,6 +402,14 @@ public sealed partial class TurnProcessor
             return MakeResult(order, order.Result);
         }
 
+        // 413 revela el centro del hex (nombre, dueño, lealtad, tamaño,
+        // fortificación, puerto, producción, almacenes, asedio, oculto,
+        // capital y fuerzas extranjeras). 415 mapea el hex y sus 6 vecinos.
+        if (def.Id is 413 or 415)
+            return ProcessScryPlace(order, parameters, game, def.Id);
+        if (def.Id == 416)
+            return ProcessRevealProduction(order, parameters, game);
+
         // Revelar ejércitos enemigos en el hex indicado (o el del lanzador)
         var hex = order.Character.LocationHex;
         if (parameters.TryGetValue("hex", out var hexEl)) hex = hexEl.GetString() ?? hex;
@@ -413,6 +429,92 @@ public sealed partial class TurnProcessor
     }
 
 
+    private static readonly (int Dq, int Dr)[] ScryNeighbors =
+        [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
+
+    private static string ScryHexAt(string hex, int dq, int dr)
+    {
+        var parts = hex.Split(',');
+        if (parts.Length != 2 || !int.TryParse(parts[0].Trim(), out var q) || !int.TryParse(parts[1].Trim(), out var r))
+            return hex;
+        return $"{q + dq},{r + dr}";
+    }
+
+    private object ProcessScryPlace(Order order, Dictionary<string, JsonElement> parameters, Game game, int spellId)
+    {
+        var from = order.Character?.LocationHex ?? "";
+        var hex = from;
+        if (parameters.TryGetValue("hex", out var hexEl)) hex = hexEl.GetString() ?? hex;
+        if (HexDistance(from, hex) is { } distance && distance > 12)
+            return MakeResult(order, $"Target hex is more than 12 hexes away ({distance})", false);
+
+        string DescribeForces(string atHex)
+        {
+            var forces = game.Nations.Where(n => n.Id != order.NationId)
+                .SelectMany(n => n.Armies.Where(a => a.LocationHex == atHex)
+                    .Select(a => $"{a.Name} ({n.Name})")
+                    .Concat(n.Navies.Where(v => v.LocationHex == atHex).Select(v => $"navy ({n.Name}, {v.Warships} warships)")))
+                .ToList();
+            return forces.Count > 0 ? string.Join(", ", forces) : "no foreign forces";
+        }
+
+        if (spellId == 413)
+        {
+            var pc = game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.LocationHex == hex);
+            if (pc == null) return MakeResult(order, $"No population centre at {hex}", false);
+            order.Status = "resolved";
+            order.Result = $"Scry reveals {pc.Name} ({pc.Nation?.Name ?? "?"}): loyalty {pc.Loyalty}, size {pc.Size}, " +
+                $"fortifications {pc.Fortification ?? "none"}, {(pc.HasPort ? "port" : pc.HasHarbour ? "harbour" : "no harbour")}, " +
+                $"production {pc.Production}, stores {pc.Stores}, {(pc.IsSieged ? "sieged" : "not sieged")}, " +
+                $"{(pc.IsHidden ? "hidden" : "visible")}, {(pc.IsCapital ? "capital" : "not capital")}, forces: {DescribeForces(hex)}";
+            return MakeResult(order, order.Result);
+        }
+
+        var hexes = new[] { hex }.Concat(ScryNeighbors.Select(d => ScryHexAt(hex, d.Dq, d.Dr))).ToList();
+        var parts = new List<string>();
+        foreach (var h in hexes)
+        {
+            var pc = game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.LocationHex == h);
+            parts.Add(h == hex || pc != null || DescribeForces(h) != "no foreign forces"
+                ? $"{h}: {(pc != null ? $"{pc.Name} ({pc.Nation?.Name ?? "?"}, {pc.Size})" : "no centre")}, {DescribeForces(h)}"
+                : $"{h}: nothing");
+        }
+        order.Status = "resolved";
+        order.Result = $"Scry reveals area around {hex}: {string.Join("; ", parts)}";
+        return MakeResult(order, order.Result);
+    }
+
+    // 416 fiel exigiría producción por tipo y hex (no modelada): en vez del
+    // scry genérico, lista centros cercanos con su producción y almacenes,
+    // en orden aleatorio como manda el canon (hasta cinco).
+    private object ProcessRevealProduction(Order order, Dictionary<string, JsonElement> parameters, Game game)
+    {
+        var from = order.Character?.LocationHex ?? "";
+        var hex = from;
+        if (parameters.TryGetValue("hex", out var hexEl)) hex = hexEl.GetString() ?? hex;
+        var hexes = new[] { hex }.Concat(ScryNeighbors.Select(d => ScryHexAt(hex, d.Dq, d.Dr)));
+        var found = new List<string>();
+        foreach (var h in hexes)
+        {
+            var dist = HexDistance(from, h) ?? 99;
+            if (dist > 3) continue;
+            foreach (var pc in game.Nations.SelectMany(n => n.PopulationCentres).Where(p => p.LocationHex == h))
+                found.Add($"{pc.Name} ({pc.Nation?.Name ?? "?"}) at {h}: production {pc.Production}, stores {pc.Stores}");
+            if (found.Count >= 5) break;
+        }
+        // Canon: hasta cinco hexes en orden aleatorio.
+        for (var i = found.Count - 1; i > 0; i--)
+        {
+            var j = _rng.Next(i + 1);
+            (found[i], found[j]) = (found[j], found[i]);
+        }
+        order.Status = "resolved";
+        order.Result = found.Count > 0
+            ? $"Reveal production near {hex}: {string.Join("; ", found)}"
+            : $"Reveal production near {hex}: no population centres within 3 hexes";
+        return MakeResult(order, order.Result);
+    }
+
     private object ProcessCastCombatSpell(Order order, Dictionary<string, JsonElement> parameters)
     {
         // El hechizo de combate se aplica durante la batalla de la fuerza del personaje
@@ -421,8 +523,9 @@ public sealed partial class TurnProcessor
         if (order.Character == null || order.Character.MageSkill <= 0)
             return MakeResult(order, "Needs a mage to cast combat spells", false);
         if (!parameters.TryGetValue("spellId", out var sidEl)
-            || SpellCatalog.Get(sidEl.GetInt32()) is not { } def
-            || def.Type != SpellType.Combat || def.IsLost
+            || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
+            || def.Type != SpellType.Combat
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
             || !order.Character.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known combat spell (spellId)", false);
         order.Character.MageSkill = Math.Min(100, order.Character.MageSkill + 1);

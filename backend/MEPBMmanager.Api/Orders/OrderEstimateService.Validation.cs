@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using MEPBMmanager.Api.Services;
 using MEPBMmanager.Domain.Constants;
 using MEPBMmanager.Domain.Entities;
@@ -13,6 +13,9 @@ public sealed partial class OrderEstimateService
     public void ValidateEstimateParams(int code, EstimateScope scope, IReadOnlyList<OrderFieldSpecDto> required)
     {
         ValidateRequiredFields(required, scope);
+        ValidateNumericRanges(required, scope);
+        ValidateHexFormats(scope);
+        ValidateShipbuilding(code, scope);
         ValidateForceMembership(code, scope);
         ValidateCharacterTargets(code, scope);
         ValidateNavyAndCapital(code, scope);
@@ -38,6 +41,14 @@ public sealed partial class OrderEstimateService
         ValidateDiplomacy(code, scope);
         ValidateMarket(code, scope);
         ValidateTerrainWorks(code, scope);
+        ValidateAffordability(code, scope);
+        ValidateFoodTransfers(code, scope);
+        ValidateCivicWorks(code, scope);
+        ValidateThreaten(code, scope);
+        ValidateEncounters(code, scope);
+        ValidateMovement(code, scope);
+        ValidateWarProduction(code, scope);
+        ValidateForgeMix(code, scope);
     }
 
     private static void ValidateRequiredFields(IReadOnlyList<OrderFieldSpecDto> required, EstimateScope scope)
@@ -51,12 +62,68 @@ public sealed partial class OrderEstimateService
         }
     }
 
+    // Red genérica: los Min/Max del formulario mandan en servidor para
+    // todas las órdenes (impuestos, cantidades, porcentajes, skills 0-30).
+    private static void ValidateNumericRanges(IReadOnlyList<OrderFieldSpecDto> required, EstimateScope scope)
+    {
+        foreach (var field in required.Where(f => f.Kind == "number"))
+        {
+            if (!scope.Parameters.TryGetValue(field.Key, out var el))
+                continue;
+            // Basura no numérica en campo numérico: el resolve reventaría
+            // con GetInt32 (mata el turno entero al no haber catch por orden).
+            if (!scope.HasNumeric(field.Key))
+            {
+                if (el.ValueKind != JsonValueKind.Null)
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.invalid-number", field.Label));
+                continue;
+            }
+            var value = scope.Number(field.Key);
+            if ((field.Min.HasValue && value < field.Min.Value) || (field.Max.HasValue && value > field.Max.Value))
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.number-out-of-range", field.Label,
+                    field.Min?.ToString() ?? "…", field.Max?.ToString() ?? "…"));
+        }
+    }
+
+    // Red genérica: destination/hex con basura ("zzz", "1;DROP") se rechaza
+    // en submit/validar, no en el informe. Mismo mensaje que el resolve.
+    private static void ValidateHexFormats(EstimateScope scope)
+    {
+        foreach (var key in new[] { "destination", "hex" })
+        {
+            var raw = scope.Text(key);
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            var parts = raw.Trim().Split(',');
+            if (parts.Length != 2 || !int.TryParse(parts[0].Trim(), out _) || !int.TryParse(parts[1].Trim(), out _))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.invalid-hex-format"));
+        }
+    }
+
+    // 452/456 tierra adentro pasaban el submit y fallaban en el resolve.
+    // El resolve construye donde esté el ejército (con fallback a la
+    // primera armada): mismo ancla aquí.
+    // OJO: sin ejército indicado ni propio se usa el personaje (como el
+    // resolve), nunca una armada aleatoria de la nación.
+    private static void ValidateShipbuilding(int code, EstimateScope scope)
+    {
+        if (code is not (452 or 456)) return;
+        var hex = scope.SourceArmy()?.LocationHex ?? scope.EffectiveLocation;
+        var pc = hex == null ? null : scope.OwnPopulationAt(hex);
+        if (pc == null || (!pc.HasPort && !pc.HasHarbour))
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.must-be-at-a-coastal-population-centre-you-own"));
+    }
+
     private static void ValidateForceMembership(int code, EstimateScope scope)
     {
         if (code is 750 or 760 && scope.Character.CompanyId == null)
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "reason.not-in-a-company"));
         if (code == 790 && scope.Character.ArmyId == null)
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "reason.not-in-an-army"));
+        // 870 es para personajes sueltos: ya en ejército/compañía/armada falla.
+        if (code == 870 && (scope.Character.ArmyId != null || scope.Character.CompanyId != null
+            || scope.Game.Nations.SelectMany(x => x.Navies).Any(v => v.CommanderId == scope.Character.Id)))
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.character-already-in-an-army"));
     }
 
     private static void ValidateCharacterTargets(int code, EstimateScope scope)
@@ -70,6 +137,12 @@ public sealed partial class OrderEstimateService
             {
                 if (target.LocationHex != scope.EffectiveLocation)
                     scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.target-not-in-the-same-hex-at-t-locationhex", target.LocationHex));
+                if (code == 210 && target.NationId == scope.Nation.Id)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-must-be-of-a-different-nation"));
+                if (code == 210 && target.IsDead)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.character-is-dead"));
+                if (code == 210 && target.IsKidnapped)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-is-a-hostage"));
                 if (code == 615 && target.NationId == scope.Nation.Id)
                     scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-must-be-of-a-different-nation"));
                 if (code == 615 && target.IsKidnapped)
@@ -90,7 +163,10 @@ public sealed partial class OrderEstimateService
                 if (!target.IsKidnapped)
                     scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-is-not-a-hostage"));
                 if (target.LocationHex != scope.EffectiveLocation)
-                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.target-not-in-the-same-hex-at-t-locationhex", target.LocationHex));
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-must-be-at-the-same-location"));
+                // 635 interroga retenidos propios (canon): el resolve falla igual.
+                if (code == 635 && target.HeldByNationId != scope.Nation.Id)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-must-be-held-by-your-nation"));
             }
         }
         if (code == 363)
@@ -134,6 +210,60 @@ public sealed partial class OrderEstimateService
         }
         if (code is 300 or 325 && !scope.AtCapital)
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "reason.must-be-at-your-own-capital"));
+        // 798: tomar el mando de una armada propia sin comandante en el hex.
+        if (code == 798)
+        {
+            var hex = scope.Character.LocationHex;
+            var navy = scope.Text("navyId") == null ? null : scope.Game.Nations
+                .SelectMany(x => x.Navies).FirstOrDefault(v =>
+                    v.Id == scope.Text("navyId") && v.NationId == scope.Nation.Id);
+            if (navy == null)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-navy-not-found"));
+            else
+            {
+                if (navy.LocationHex != hex)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-navy-must-be-at-the-same-hex"));
+                if (navy.CommanderId != null)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.navy-already-commanded"));
+            }
+            if (scope.Character.ArmyId != null || scope.Character.CompanyId != null
+                || scope.Game.Nations.SelectMany(x => x.Navies).Any(v => v.CommanderId == scope.Character.Id))
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.c-name-already-commands-a-force", scope.Character.Name));
+        }
+        // 357: destino propio en el mismo hex y algún buque que mover.
+        if (code == 357)
+        {
+            var hex = scope.Character.LocationHex;
+            var ownHere = scope.Game.Nations.SelectMany(x => x.Navies)
+                .Where(v => v.NationId == scope.Nation.Id && v.LocationHex == hex).ToList();
+            var source = ownHere.FirstOrDefault(v => v.CommanderId == scope.Character.Id) ?? ownHere.FirstOrDefault();
+            if (source == null)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-navy-to-transfer-from"));
+            var targetId = scope.Text("navyId");
+            var target = targetId == null ? null : scope.Game.Nations.SelectMany(x => x.Navies)
+                .FirstOrDefault(v => v.Id == targetId && v.NationId == scope.Nation.Id);
+            if (target == null)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-navy-not-found"));
+            else
+            {
+                if (source != null && target.Id == source.Id)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.same-navy"));
+                if (target.LocationHex != hex)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-navy-must-be-at-the-same-hex"));
+            }
+            if (scope.Number("warships", 0) + scope.Number("transports", 0) <= 0)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-ships-to-transfer"));
+        }
+        // 794: armada propia en el hex y puerto/fondeadero propio.
+        if (code == 794)
+        {
+            var hex = scope.Character.LocationHex;
+            if (!scope.Nation.Navies.Any(v => v.LocationHex == hex))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-navy-to-anchor"));
+            var pc = scope.OwnPopulationAt(hex);
+            if (pc == null || (!pc.HasPort && !pc.HasHarbour))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.must-be-at-own-port-to-anchor"));
+        }
     }
 
     private static void ValidateHeldArtifacts(int code, EstimateScope scope)
@@ -173,14 +303,17 @@ public sealed partial class OrderEstimateService
         }
         var destId = scope.Text("targetArmyId") ?? scope.Text("destArmyId");
         var dest = scope.Game.Nations.SelectMany(x => x.Armies).FirstOrDefault(a => a.Id == destId);
+        // 347 dice "Target army...", 349-355 "Dest army...": mismo mensaje que el resolve.
+        var notFoundKey = code == 347 ? "err.target-army-not-found" : "err.dest-army-not-found";
+        var friendlyKey = code == 347 ? "err.target-army-must-be-friendly" : "err.dest-army-must-be-of-the-same-or-a-friendly-nati";
         if (dest == null)
-            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.dest-army-not-found"));
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, notFoundKey));
         else
         {
             if (dest.LocationHex != source.LocationHex)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.both-armies-must-be-in-the-same-hex"));
             if (!scope.IsSameOrFriendlyNation(scope.Nation.Id, dest.NationId))
-                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.dest-army-must-be-of-the-same-or-a-friendly-nati"));
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, friendlyKey));
         }
     }
 
@@ -188,8 +321,11 @@ public sealed partial class OrderEstimateService
     {
         if (code == 360)
         {
-            if (scope.IdList("artifactId").Count == 0)
+            var ids = scope.IdList("artifactId");
+            if (ids.Count == 0)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.missing-artifactid-s"));
+            else if (!ids.Any(id => scope.ArtifactExists(id)))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-artifacts-transferred"));
             var target = scope.FindCharacter(scope.Text("targetId"));
             if (scope.Text("targetId") != null && (target == null || target.IsKidnapped))
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.target-not-found-or-is-a-hostage"));
@@ -202,9 +338,12 @@ public sealed partial class OrderEstimateService
     {
         if (code is 792 or 796)
         {
-            var count = scope.IdList("artifactId").Count;
-            if (count < 1 || count > 6)
+            var ids = scope.IdList("artifactId");
+            if (ids.Count < 1 || ids.Count > 6)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.give-1-6-artifactid-s"));
+            else if (!ids.Any(id => scope.ArtifactExists(id)))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, code == 792
+                    ? "err.no-artifacts-dropped" : "err.no-artifacts-picked-up"));
         }
         if (code == 700)
         {
@@ -227,6 +366,8 @@ public sealed partial class OrderEstimateService
             var material = (scope.Text("material") ?? "").ToLower();
             if (material != "leather" && material != "bronze" && material != "steel" && material != "mithril")
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.material-must-be-leather-bronze-steel-or-mithril"));
+            if (code == 370 && scope.Number("ar", 0) > 0)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.archers-cannot-upgrade-weapons"));
             var wanted = TroopCodes.Where(p => scope.Number(p.Short) > 0).Select(p => p.Full).ToList();
             if (wanted.Count == 0)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.specify-troops-per-type-hc-lc-hi-li-ar-ma"));
@@ -242,14 +383,24 @@ public sealed partial class OrderEstimateService
         }
         if (code == 425)
         {
-            if (scope.SourceArmy() == null)
+            var retireArmy = scope.SourceArmy();
+            if (retireArmy == null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-army"));
             else if (TroopCodes.Sum(p => scope.Number(p.Short)) <= 0)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-troops-retired-amounts-per-type-hc-lc-hi-li-a"));
+            // El resolve recorta por tipo: si de lo pedido no hay nada, falla.
+            else if (TroopCodes.Where(p => scope.Number(p.Short) > 0)
+                .All(p => EstimateScope.CountTroopsOfType(retireArmy, p.Full) <= 0))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-troops-retired-amounts-per-type-hc-lc-hi-li-a"));
         }
-        if (code == 444 && new[] { "leather", "bronze", "steel", "mithril" }.All(m => m != (scope.Text("material") ?? "").ToLower()))
+        // El resolve compara case-sensitive: "Steel" falla allí.
+        if (code == 444 && (scope.Text("material") == null
+            || scope.Text("material") != scope.Text("material")!.ToLower()
+            || new[] { "leather", "bronze", "steel", "mithril" }.All(m => m != scope.Text("material")!.ToLower())))
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.material-must-be-leather-bronze-steel-or-mithril"));
-        if (code == 448 && new[] { "bronze", "steel", "mithril" }.All(m => m != (scope.Text("material") ?? "").ToLower()))
+        if (code == 448 && (scope.Text("material") == null
+            || scope.Text("material") != scope.Text("material")!.ToLower()
+            || new[] { "bronze", "steel", "mithril" }.All(m => m != scope.Text("material")!.ToLower())))
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.material-must-be-bronze-steel-or-mithril"));
     }
 
@@ -262,6 +413,9 @@ public sealed partial class OrderEstimateService
             if (scope.Character.EmissarySkill <= 0)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.needs-emissary-skill"));
         }
+        // 580/585 exigen rango de emisario como 520/525 (el resolve falla igual).
+        if (code is 580 or 585 && scope.Character.EmissarySkill <= 0)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.needs-emissary-skill"));
         if (code == 525)
         {
             if (scope.Character.EmissarySkill <= 0)
@@ -307,7 +461,7 @@ public sealed partial class OrderEstimateService
         }
         if (code is 552 or 555)
         {
-            if (!scope.IsLandHex(scope.EffectiveLocation))
+            if (!IsLandOrMissing(scope, scope.EffectiveLocation))
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.camps-need-a-land-hex"));
             if (scope.OwnPopulationAt(scope.EffectiveLocation) != null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.already-have-a-population-centre-at-this-hex"));
@@ -335,11 +489,24 @@ public sealed partial class OrderEstimateService
         }
         if (code == 494)
         {
-            var pc = scope.Text("pcId") != null
-                ? scope.Nation.PopulationCentres.FirstOrDefault(p => p.Id == scope.Text("pcId"))
-                : scope.OwnPopulationAt(scope.Text("hex") ?? scope.EffectiveLocation);
+            var pc = scope.ResolveTargetPc();
             if (pc == null)
-                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.must-target-one-of-your-population-centres"));
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-population-centre"));
+            else if (pc.NationId != scope.Nation.Id)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.can-only-fortify-your-own-pcs"));
+            else if ((pc.Fortification ?? "").Contains("itadel", StringComparison.OrdinalIgnoreCase))
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.pc-name-already-citadel-class", pc.Name));
+            else
+            {
+                var next = FortNextLevel(scope, pc);
+                if (next == null)
+                {
+                    var ladder = new[] { "Tower", "Fort", "Castle", "Keep", "Citadel" };
+                    var cur = TurnProcessor.FortLadderIndex(pc.Fortification);
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.must-build-exactly-one-level",
+                        cur + 1 <= 4 ? ladder[cur + 1] : "none"));
+                }
+            }
         }
         if (code == 560 && !scope.Nation.PopulationCentres.Any(p => p.LocationHex == scope.EffectiveLocation && p.Size == "camp"))
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-camp-of-yours-here"));
@@ -357,7 +524,8 @@ public sealed partial class OrderEstimateService
         }
         if (code is 670 or 675 or 680)
         {
-            var pc = scope.PopulationAt(scope.Text("hex") ?? scope.EffectiveLocation);
+            // Igual que el resolve (ResolvePC): pcId, hex o ejército/personaje.
+            var pc = scope.ResolveTargetPc();
             if (pc == null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-population-centre"));
             else
@@ -478,7 +646,7 @@ public sealed partial class OrderEstimateService
         {
             if (scope.CommandsForce(scope.Character))
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.character-already-commands-a-force"));
-            if (!scope.IsLandHex(scope.EffectiveLocation))
+            if (!IsLandOrMissing(scope, scope.EffectiveLocation))
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.must-be-on-land"));
         }
         if (code == 755)
@@ -512,6 +680,8 @@ public sealed partial class OrderEstimateService
             var army = scope.SourceArmy();
             if (army == null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-army-to-split"));
+            else if (TroopCodes.Sum(p => EstimateScope.CountTroopsOfType(army, p.Full)) < 200)
+                scope.Warnings.Add(OrderTexts.Get(scope.Lang, "warn.split-disbands-under-100"));
             var commanderId = scope.Text("commanderId");
             var commander = scope.FindCharacter(commanderId);
             if (commanderId != null && (commander == null || commander.IsDead))
@@ -556,6 +726,12 @@ public sealed partial class OrderEstimateService
                 : scope.Nation.Armies.FirstOrDefault(a => a.Id == scope.Character.ArmyId);
             if (army == null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-army-to-disband"));
+            else
+            {
+                var tile = scope.TileAt(army.LocationHex);
+                if (tile != null && (tile.Terrain == "water" || tile.Terrain == "ocean"))
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.cannot-disband-while-at-sea"));
+            }
         }
         if (code == 780)
         {
@@ -613,8 +789,21 @@ public sealed partial class OrderEstimateService
 
     private static void ValidateScouting(int code, EstimateScope scope)
     {
-        if (code is 910 or 915 or 925 or 930 && !scope.IsLandHex(scope.EffectiveLocation))
+        // Tile ausente = agua para el resolve (falla "Must be on land").
+        if (code is 910 or 915 or 925 or 930 && !IsLandOrMissing(scope, scope.EffectiveLocation))
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.must-be-on-land"));
+    }
+
+    // Hex con formato válido pero sin tile: tierra para EstimateScope,
+    // agua para el resolve. Se espeja el resolve (sin duplicar el error
+    // de formato).
+    private static bool IsLandOrMissing(EstimateScope scope, string? hex)
+    {
+        if (hex == null) return true;
+        var parts = hex.Trim().Split(',');
+        if (parts.Length != 2 || !int.TryParse(parts[0].Trim(), out _) || !int.TryParse(parts[1].Trim(), out _))
+            return true;
+        return scope.IsLandHex(hex);
     }
 
     private static void ValidateLore(int code, EstimateScope scope)
@@ -637,6 +826,18 @@ public sealed partial class OrderEstimateService
         }
         if (scope.Text("allegiance") is { } allegiance && allegiance != "free_peoples" && allegiance != "dark_servants" && allegiance != "neutral")
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.allegiance-must-be-free-peoples-dark-servants-or"));
+        // 413/415 exigen diana a 12 hexes (el resolve falla); 413 además un centro.
+        var loreSpell = scope.Number("spellId", -1);
+        if (loreSpell is 413 or 415 && scope.EffectiveLocation != null)
+        {
+            var targetHex = scope.Text("hex") ?? scope.EffectiveLocation;
+            var distance = TurnProcessor.HexDistance(scope.EffectiveLocation, targetHex);
+            if (distance is { } d && d > 12)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.target-hex-too-far", d));
+            else if (loreSpell == 413 && scope.Game.Nations
+                .SelectMany(n => n.PopulationCentres).All(p => p.LocationHex != targetHex))
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.no-pc-at-hex", targetHex));
+        }
     }
 
     private static void ValidateOwnership(int code, EstimateScope scope)
@@ -645,15 +846,20 @@ public sealed partial class OrderEstimateService
         {
             if (scope.Character.EmissarySkill <= 0)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.needs-emissary-skill"));
-            var pc = scope.OwnPopulationAt(scope.EffectiveLocation);
+            // Igual que el resolve (ResolvePC): el centro puede ser ajeno.
+            var pc = scope.ResolveTargetPc();
             if (pc == null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-population-centre"));
+            else if (pc.NationId != scope.Nation.Id)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.can-only-transfer-your-own-pcs"));
             else
             {
                 if (pc.IsHidden)
                     scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.population-centre-is-hidden"));
                 if (pc.IsCapital)
                     scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.cannot-transfer-the-capital"));
+                if (pc.LocationHex != scope.EffectiveLocation)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.must-be-at-location-of-centre"));
             }
             var target = scope.FindCharacter(scope.Text("targetId"));
             if (scope.Text("targetId") != null && (target == null || target.IsDead))
@@ -716,6 +922,8 @@ public sealed partial class OrderEstimateService
     {
         if (code is 180 or 185 && !scope.Game.Nations.Any(x => x.Id == scope.Text("nationId")))
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.nation-not-found"));
+        if (code is 180 or 185 && scope.Text("nationId") == scope.Nation.Id)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.cannot-target-your-own-nation"));
         if (code == 175)
         {
             var allegiance = (scope.Text("allegiance") ?? "").ToLower();
@@ -735,18 +943,20 @@ public sealed partial class OrderEstimateService
             var spellId = scope.Number("spellId", -1);
             var spell = SpellCatalog.Get(spellId);
             if (spell == null || spell.Type != wanted
-                || !scope.Character.Spells.Any(s => s.SpellId == spellId && s.IsKnown && !s.IsLost))
+                || !scope.Character.Spells.Any(s => s.SpellId == spellId && s.IsKnown && !s.IsLost)
+                || (spell.IsLost && !NationAbilities.CanLearnLostSpell(scope.Nation.Name, spellId)))
                 scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.valid-spell", OrderTexts.SpellTypeName(scope.Lang, wanted)));
         }
-        if (code is 700 or 705 && scope.Parameters.TryGetValue("spellId", out var spellEl)
-            && spellEl.ValueKind == JsonValueKind.Number)
+        if (code is 700 or 705 && scope.HasNumeric("spellId"))
         {
-            var spell = SpellCatalog.Get(spellEl.GetInt32());
+            var spell = SpellCatalog.Get(scope.Number("spellId", -1));
             if (spell == null)
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.unknown-spell"));
             else if (code == 705 && spell.IsLost && !NationAbilities.CanLearnLostSpell(scope.Nation.Name, spell.Id))
                 scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.lost-spell-sd-name-is-not-available-to-your-nati", spell.Name));
         }
+        if (code == 225 && scope.Character.MageSkill <= 0)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.needs-mage-to-cast-combat"));
         if (code == 330)
         {
             var spellId = scope.Number("spellId", -1);
@@ -813,6 +1023,14 @@ public sealed partial class OrderEstimateService
                     scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.target-not-in-the-same-hex-at-t-locationhex", target.LocationHex));
                 if (target.NationId == scope.Nation.Id)
                     scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.cannot-plant-a-double-agent-in-your-own-nation"));
+                // El evento persiste turnos: sin esto el submit decía OK y el
+                // resolve fallaba "Already have a double agent in X".
+                else if (scope.HasDoubleAgentEvent(target.NationId))
+                {
+                    var targetNation = scope.Game.Nations.FirstOrDefault(n => n.Id == target.NationId);
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.already-have-double-agent-in",
+                        targetNation?.Name ?? target.NationId));
+                }
             }
         }
         if (code == 505)
@@ -841,17 +1059,77 @@ public sealed partial class OrderEstimateService
             if (!TurnProcessor.IsMarketProductName(scope.Text("product"), out _))
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.product-must-be-timber-leather-bronze-steel-mith"));
         }
+        if (code is 960 or 965)
+        {
+            if (!TurnProcessor.IsMarketProductName(scope.Text("product"), out _))
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.product-must-be-timber-leather-bronze-steel-mith"));
+            var pct = scope.Number("percentage", 0);
+            if (pct < 1 || pct > 10)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.percentage-must-be-1-to-10"));
+        }
         if (code is 947 or 948)
         {
-            if (!TurnProcessor.IsMarketProductName(scope.Text("resource"), out _))
+            if (!TurnProcessor.IsMarketProductName(scope.Text("resource"), out var resource))
                 scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.resource-must-be-timber-leather-bronze-steel-mit"));
+            else
+            {
+                // 947/948 mueven de la reserva al Stores: sin stock no hay nada.
+                var stock = EstimateScope.StockLevel(scope.Nation, resource);
+                if (stock < scope.Number("amount", 0))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-resource-stock", resource, stock));
+            }
+            var hex = scope.Character.LocationHex;
+            if (code == 947)
+            {
+                var pc = scope.OwnPopulationAt(hex);
+                if (pc == null)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "reason.must-be-at-one-of-your-population-centres"));
+                else if (pc.IsSieged)
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.pc-is-under-siege", pc.Name));
+            }
+            else
+            {
+                var pc = scope.Game.Nations.SelectMany(x => x.PopulationCentres).FirstOrDefault(p =>
+                    p.LocationHex == hex && !p.IsHidden && !p.IsSieged
+                    && (p.NationId == scope.Nation.Id || scope.IsSameOrFriendlyNation(scope.Nation.Id, p.NationId)));
+                if (pc == null)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.need-friendly-pc-in-hex"));
+            }
+        }
+        // 310/320 con precio: pujar por encima o por debajo siempre se puede;
+        // el resolve compara contra el precio final del turno y tumba la orden
+        // si no llega. Aquí solo se avisa con el pronóstico, no se bloquea.
+        if (code == 310 && scope.HasNumeric("price")
+            && TurnProcessor.IsMarketProductName(scope.Text("product"), out var bidProduct))
+        {
+            var bid = scope.Number("price", 0);
+            var forecast = scope.MarketForecastSellPrice(bidProduct);
+            if (bid < forecast)
+                scope.Warnings.Add(OrderTexts.Format(scope.Lang, "err.bid-below-market-price", bid, forecast));
+        }
+        if (code == 320 && scope.HasNumeric("price")
+            && TurnProcessor.IsMarketProductName(scope.Text("product"), out var askProduct))
+        {
+            var ask = scope.Number("price", 0);
+            var forecast = scope.MarketForecastSellPrice(askProduct);
+            if (ask > forecast)
+                scope.Warnings.Add(OrderTexts.Format(scope.Lang, "err.ask-above-market-price", ask, forecast));
+        }
+        // 948 cobra 5 de oro por unidad en el resolve: se avisa en
+        // submit/validar con el mismo mensaje, no en el informe.
+        if (code == 948)
+        {
+            var caravanCost = scope.Number("amount", 0) * 5;
+            if (scope.Nation.Gold < caravanCost)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", caravanCost));
         }
     }
 
     private static void ValidateTerrainWorks(int code, EstimateScope scope)
     {
         if (code is not (475 or 490 or 665)) return;
-        var tile = scope.TileAt(scope.Text("hex") ?? scope.EffectiveLocation ?? "");
+        var hex = scope.Text("hex") ?? scope.EffectiveLocation ?? "";
+        var tile = scope.TileAt(hex);
         if (tile == null)
             scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-such-hex"));
         else if (code == 475 && !tile.HasBridge)
@@ -859,10 +1137,21 @@ public sealed partial class OrderEstimateService
         else if (code == 665 && !tile.HasBridge)
             scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.no-bridge-at-tile-q-tile-r", tile.Q, tile.R));
         else if (code == 490 && !tile.HasMajorRiver && !tile.HasMinorRiver)
-            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-river-here"));
+            scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.no-river-here", hex));
         else if (code == 490 && (tile.HasBridge || tile.HasFord))
-            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.a-ford-or-bridge-already-exists-here"));
+            scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.a-ford-or-bridge-already-exists-here", hex));
+        if (tile != null && code == 490 && tile.HasMajorRiver && !tile.HasRoad)
+            scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.major-river-bridge-requires-road", hex));
+        // En solitario exigen PC propia en el hex (el resolve falla).
+        if (tile != null && code is 475 or 490 && !CommandsForceOrNavy(scope)
+            && !scope.Nation.PopulationCentres.Any(p => p.LocationHex == hex))
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, code == 475
+                ? "err.destroying-bridge-alone-requires-own-pc" : "err.building-bridge-alone-requires-own-pc"));
     }
+
+    private static bool CommandsForceOrNavy(EstimateScope scope) =>
+        scope.Character.ArmyId != null
+        || scope.Game.Nations.SelectMany(n => n.Navies).Any(v => v.CommanderId == scope.Character.Id);
 
     private static Dictionary<string, System.Text.Json.JsonElement> ParseStoredParams(string? json)
     {
@@ -938,6 +1227,26 @@ public sealed partial class OrderEstimateService
                     used.SellGoldUsed += stock * pct / 100 * sell;
                 }
             }
+            else if (o.Code == 960)
+            {
+                var prod = (Text("product") ?? "").ToLower();
+                if (TurnProcessor.IsMarketProductName(prod, out var canon))
+                {
+                    used.PriceIncreaseProducts.Add(canon);
+                    var pct = Amount("percentage", 1);
+                    used.PriceModOrders.Add((nation.Id, canon, 960, pct));
+                }
+            }
+            else if (o.Code == 965)
+            {
+                var prod = (Text("product") ?? "").ToLower();
+                if (TurnProcessor.IsMarketProductName(prod, out var canon))
+                {
+                    used.PriceDecreaseProducts.Add(canon);
+                    var pct = Amount("percentage", 1);
+                    used.PriceModOrders.Add((nation.Id, canon, 965, pct));
+                }
+            }
             else if (o.Code == 494)
             {
                 var pc = Text("pcId") != null
@@ -999,6 +1308,28 @@ public sealed partial class OrderEstimateService
             scope.Warnings.Add(OrderTexts.Get(scope.Lang, "warn.target-already-bribed-by-another-character-first"));
         if ((code == 360 || code == 792) && scope.Text("artifactId") is { } movedId && used.MovedArtifacts.Contains(movedId))
             scope.Warnings.Add(OrderTexts.Get(scope.Lang, "warn.artifact-already-moved-by-another-pending-order"));
+        // Una sola orden de compra/venta por material y turno: la segunda con
+        // el mismo material se bloquea (da igual el bando compra/venta).
+        if (code is 310 or 315 or 320 or 325)
+        {
+            var prod = scope.Text("product") ?? "";
+            if (TurnProcessor.IsMarketProductName(prod, out var canon))
+            {
+                foreach (var o in pending.Where(o => o.Code is 310 or 315 or 320 or 325))
+                {
+                    var stored = ParseStoredParams(o.Parameters);
+                    if (stored.TryGetValue("product", out var pel)
+                        && pel.ValueKind == System.Text.Json.JsonValueKind.String
+                        && TurnProcessor.IsMarketProductName((pel.GetString() ?? "").Trim(), out var other)
+                        && other == canon)
+                    {
+                        scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.market-order-already-placed-for-product",
+                            OrderTexts.ProductName(scope.Lang, canon)));
+                        break;
+                    }
+                }
+            }
+        }
         if ((code is 320 or 325) && used.SellGoldUsed > 0)
             scope.Warnings.Add(OrderTexts.Format(scope.Lang, "warn.used-sellgoldused-gold-of-sell-cap-already-used", used.SellGoldUsed));
         if (code is 400 or 404 or 408 or 412 or 416 or 420)
@@ -1014,6 +1345,312 @@ public sealed partial class OrderEstimateService
                     scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.only-math-max-0-left-recruits-left-at-pc-name-ot", Math.Max(0, left), pc.Name, taken));
             }
         }
+        if (code == 960)
+        {
+            var prod = scope.Text("product") ?? "";
+            if (TurnProcessor.IsMarketProductName(prod, out var canon))
+            {
+                if (used.PriceIncreaseProducts.Contains(canon))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.price-already-increased-on-product", canon));
+                if (used.PriceDecreaseProducts.Contains(canon))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.price-already-decreased-on-product", canon));
+            }
+        }
+        if (code == 965)
+        {
+            var prod = scope.Text("product") ?? "";
+            if (TurnProcessor.IsMarketProductName(prod, out var canon))
+            {
+                if (used.PriceDecreaseProducts.Contains(canon))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.price-already-decreased-on-product", canon));
+                if (used.PriceIncreaseProducts.Contains(canon))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.price-already-increased-on-product", canon));
+            }
+        }
+    }
+
+    // Oro y materiales que el resolve cobra en duro: si no hay, el submit
+    // lo dice con el mismo mensaje en vez de OK-ahora-y-fallo-en-el-turno.
+    private static void ValidateAffordability(int code, EstimateScope scope)
+    {
+        var gold = scope.Nation.Gold;
+        if (code == 505)
+        {
+            var amount = Math.Max(500, scope.Number("amount", 500));
+            if (gold < amount)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", amount));
+        }
+        if (code is 725)
+        {
+            if (gold < 10000)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", 10000));
+        }
+        if (code is 728 or 731 or 734 or 737)
+        {
+            if (gold < 5000)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", 5000));
+        }
+        if (code == 745)
+        {
+            if (gold < 500)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", 500));
+        }
+        if (code == 950)
+        {
+            if (gold < 25000)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", 25000));
+        }
+        if (code is 552)
+        {
+            if (gold < 4000)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", 4000));
+        }
+        if (code is 555)
+        {
+            if (gold < 2000)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", 2000));
+        }
+        if (code == 550)
+        {
+            var pc = scope.OwnPopulationAt(scope.EffectiveLocation);
+            if (pc != null)
+            {
+                var cost = pc.Size.ToLower() switch
+                {
+                    "camp" => 2000, "village" => 4000, "town" => 6000, "major town" => 8000, _ => 10000
+                };
+                if (gold < cost)
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-gold-need-cost", cost));
+            }
+        }
+        if (code == 530)
+        {
+            if (gold < 1500 || scope.Nation.Timber < 2500)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-need-gold-timber", 1500, 2500));
+        }
+        if (code == 535)
+        {
+            if (gold < 2500 || scope.Nation.Timber < 5000)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-need-gold-timber", 2500, 5000));
+        }
+        if (code == 490)
+        {
+            var tile = scope.TileAt(scope.Text("hex") ?? scope.EffectiveLocation ?? "");
+            if (tile != null && (tile.HasMajorRiver || tile.HasMinorRiver))
+            {
+                var timber = tile.HasMajorRiver ? 10000 : 5000;
+                var bridgeGold = tile.HasMajorRiver ? 5000 : 2500;
+                if (scope.Nation.Timber < timber || gold < bridgeGold)
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-stores-need-timber-gold", timber, bridgeGold));
+            }
+        }
+        if (code == 494)
+        {
+            var pc = scope.ResolveTargetPc();
+            if (pc != null && pc.NationId == scope.Nation.Id)
+            {
+                var next = FortNextLevel(scope, pc);
+                if (next != null)
+                {
+                    var timber = NationAbilities.FortTimberCost(scope.Nation.Name, next);
+                    var fortGold = NationAbilities.FortGoldCost(next);
+                    if (pc.Stores < timber || gold < fortGold)
+                        scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-stores-need-timber-gold", timber, fortGold));
+                }
+            }
+        }
+        if (code == 440)
+        {
+            var army = scope.SourceArmy();
+            if (army != null && scope.ForgePopulationAt(army.LocationHex) != null)
+            {
+                var amount = scope.Number("amount", 0);
+                if (amount > 0 && (gold < amount * 50 || scope.Nation.Timber < amount * 10 || scope.Nation.Steel < amount * 5))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-for-war-machines",
+                        amount, amount * 50, amount * 10, amount * 5));
+            }
+        }
+        if (code == 444)
+        {
+            var army = scope.SourceArmy();
+            if (army != null && scope.ForgePopulationAt(army.LocationHex) != null)
+            {
+                var amount = scope.Number("amount", 0);
+                if (amount > 0 && (gold < amount * 5 || scope.Nation.Leather < amount * 5 || scope.Nation.Steel < amount * 2))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-to-forge-armour",
+                        amount, (scope.Text("material") ?? "steel").ToLower(), amount * 5, amount * 5, amount * 2));
+            }
+        }
+        if (code == 448)
+        {
+            var army = scope.SourceArmy();
+            if (army != null && scope.ForgePopulationAt(army.LocationHex) != null)
+            {
+                var amount = scope.Number("amount", 0);
+                if (amount > 0 && (gold < amount * 5 || scope.Nation.Bronze < amount * 3 || scope.Nation.Steel < amount))
+                    scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.insufficient-to-forge-weapons",
+                        amount, (scope.Text("material") ?? "bronze").ToLower(), amount * 5, amount * 3, amount));
+            }
+        }
+    }
+
+    private static string? FortNextLevel(EstimateScope scope, PopulationCentre pc)
+    {
+        var ladder = new[] { "Tower", "Fort", "Castle", "Keep", "Citadel" };
+        var current = TurnProcessor.FortLadderIndex(pc.Fortification);
+        var want = current + 1;
+        var levelRaw = scope.Text("level");
+        if (levelRaw != null && int.TryParse(levelRaw.Trim(), out var levelNum))
+            want = Math.Clamp(levelNum, 1, 5) - 1;
+        else if (levelRaw != null)
+            return null;
+        if (want != current + 1 || want < 0 || want > 4) return null;
+        return ladder[want];
+    }
+
+    // 440/444/448 exigen PC propia o amiga visible en el hex, no asediada.
+    private static void ValidateWarProduction(int code, EstimateScope scope)
+    {
+        if (code is not (440 or 444 or 448)) return;
+        var army = scope.SourceArmy();
+        if (army == null)
+        {
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-army"));
+            return;
+        }
+        var pc = scope.ForgePopulationAt(army.LocationHex);
+        if (pc == null)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, code == 440
+                ? "err.must-be-at-own-pc-to-build-war-machines"
+                : code == 444 ? "err.must-be-at-own-pc-to-forge-armour" : "err.must-be-at-own-pc-to-forge-weapons"));
+        else if (pc.IsSieged)
+            scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.pc-is-under-siege", pc.Name));
+    }
+
+    // 444/448 no mezclan materiales en el train (el resolve falla).
+    private static void ValidateForgeMix(int code, EstimateScope scope)
+    {
+        var army = scope.SourceArmy();
+        if (army == null) return;
+        if (code == 444 && army.SpareArmour > 0)
+        {
+            var material = (scope.Text("material") ?? "steel").ToLower();
+            if (army.SpareArmourMaterial != material && army.SpareArmourMaterial != "none")
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.train-mix-armour", army.SpareArmour, army.SpareArmourMaterial));
+        }
+        if (code == 448 && army.SpareWeapons > 0)
+        {
+            var material = (scope.Text("material") ?? "bronze").ToLower();
+            if (army.SpareWeaponsMaterial != material && army.SpareWeaponsMaterial != "none")
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.train-mix-weapons", army.SpareWeapons, army.SpareWeaponsMaterial));
+        }
+    }
+
+    // 340/345: el resolve exige PC visible, no asediada, propia o amiga en el hex.
+    private static void ValidateFoodTransfers(int code, EstimateScope scope)
+    {
+        if (code is not (340 or 345)) return;
+        var army = scope.SourceArmy();
+        if (army == null)
+        {
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-army-specified"));
+            return;
+        }
+        var pc = scope.Game.Nations.SelectMany(n => n.PopulationCentres)
+            .FirstOrDefault(p => p.LocationHex == army.LocationHex);
+        if (pc == null || pc.IsHidden || pc.IsSieged
+            || !(pc.NationId == scope.Nation.Id || scope.IsSameOrFriendlyNation(scope.Nation.Id, pc.NationId ?? "")))
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.need-friendly-pc-in-hex"));
+    }
+
+    // 460/465/470/480 sin validación: el submit decía OK y el resolve fallaba.
+    private static void ValidateCivicWorks(int code, EstimateScope scope)
+    {
+        if (code is not (460 or 465 or 470 or 480)) return;
+        var pc = scope.ResolveTargetPc();
+        if (pc == null)
+        {
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-population-centre"));
+            return;
+        }
+        if (code == 460)
+        {
+            if (pc.NationId != scope.Nation.Id)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.can-only-remove-your-own-harbour"));
+            else if (!pc.HasHarbour)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.pc-name-has-no-harbour", pc.Name));
+        }
+        if (code == 465)
+        {
+            if (pc.NationId != scope.Nation.Id)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.can-only-remove-your-own-port"));
+            else if (!pc.HasPort)
+                scope.Errors.Add(OrderTexts.Format(scope.Lang, "err.pc-name-has-no-port", pc.Name));
+        }
+    }
+
+    // 498 sin validación: espejo exacto del resolve (relación solo ida).
+    private static void ValidateThreaten(int code, EstimateScope scope)
+    {
+        if (code != 498) return;
+        var pc = scope.ResolveTargetPc();
+        if (pc == null)
+        {
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-population-centre"));
+            return;
+        }
+        if (pc.NationId == scope.Nation.Id)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.cannot-threaten-your-own-centre"));
+        else if (pc.IsHidden)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.no-visible-population-centre-here"));
+        else
+        {
+            var relation = scope.Nation.Relations.FirstOrDefault(r => r.TargetNationId == pc.NationId);
+            if (relation == null || relation.Level > -1)
+                scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.can-only-threaten-disliked-nations"));
+            else
+            {
+                var commands = scope.SourceArmy() != null
+                    || scope.Game.Nations.SelectMany(n => n.Navies).Any(v => v.CommanderId == scope.Character.Id);
+                if (!commands)
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.only-army-or-navy-commander-can-threaten"));
+                else if (ThreatenedByEnemy(scope, pc.LocationHex))
+                    scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.enemy-forces-present"));
+            }
+        }
+    }
+
+    // Solo cuenta la dirección del resolve: que ELLOS nos odien a nosotros.
+    private static bool ThreatenedByEnemy(EstimateScope scope, string? hex)
+    {
+        if (hex == null) return false;
+        return scope.Game.Nations
+            .SelectMany(n => n.Armies.Select(a => new { a.LocationHex, NationId = n.Id })
+                .Concat(n.Navies.Select(v => new { v.LocationHex, NationId = n.Id })))
+            .Any(u => u.LocationHex == hex && u.NationId != scope.Nation.Id
+                && scope.Game.Nations.FirstOrDefault(n => n.Id == u.NationId)?.Relations
+                    .FirstOrDefault(r => r.TargetNationId == scope.Nation.Id)?.Level <= -1);
+    }
+
+    // 285/290 fallaban en el informe sin encuentro. Si el personaje mueve
+    // primero (encuentro aún no creado), no se exige: llegará al resolver.
+    private static void ValidateEncounters(int code, EstimateScope scope)
+    {
+        if (code is not (285 or 290)) return;
+        if (scope.HasPendingMove(scope.Character.Id)) return;
+        if (!scope.HasOpenEncounter(scope.Character.Id, scope.EffectiveLocation))
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, code == 285
+                ? "err.no-encounter-to-react-here" : "err.no-encounter-to-investigate-here"));
+    }
+
+    // Destino a hex inexistente: el resolve falla o teletransporta al vacío.
+    private static void ValidateMovement(int code, EstimateScope scope)
+    {
+        if (code is not (810 or 820 or 830 or 850 or 860 or 870 or 825 or 805)) return;
+        var raw = scope.Text("destination");
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        if (scope.TileAt(raw.Trim()) == null)
+            scope.Errors.Add(OrderTexts.Get(scope.Lang, "err.invalid-start-or-destination-hex"));
     }
 
     private static bool IsSameOrAdjacentHex(string hexA, string hexB)

@@ -41,11 +41,23 @@ public sealed class EstimateScope
         return null;
     }
 
+    // Acepta números y strings numéricos (los selects del front mandan
+    // strings): mismo valor para estimate, submit y validar.
     public int Number(string key, int def = 0)
     {
-        if (Parameters.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var n))
-            return n;
+        if (!Parameters.TryGetValue(key, out var el)) return def;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var n)) return n;
+        if (el.ValueKind == JsonValueKind.String
+            && int.TryParse((el.GetString() ?? "").Trim(), out var parsed)) return parsed;
         return def;
+    }
+
+    public bool HasNumeric(string key)
+    {
+        if (!Parameters.TryGetValue(key, out var el)) return false;
+        if (el.ValueKind == JsonValueKind.Number) return true;
+        return el.ValueKind == JsonValueKind.String
+            && int.TryParse((el.GetString() ?? "").Trim(), out _);
     }
 
     public List<string> IdList(string key)
@@ -76,9 +88,107 @@ public sealed class EstimateScope
         ? Nation.Armies.FirstOrDefault(a => a.Id == Text("armyId"))
         : Nation.Armies.FirstOrDefault(a => a.Id == Character.ArmyId);
 
+    // Espejo del auto-resolve de TurnProcessor.ProcessOrder: ejército
+    // indicado, del personaje o PRIMERA de la nación como defecto.
+    public Army? ResolveArmy() => SourceArmy() ?? Nation.Armies.FirstOrDefault();
+
+    // Espejo de TurnProcessor.ResolvePC: pcId (cualquier nación por id),
+    // hex (cualquier nación en el hex), o ejército/personaje como defecto.
+    public PopulationCentre? ResolveTargetPc()
+    {
+        var byId = Text("pcId");
+        if (byId != null)
+            return Game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.Id == byId);
+        var byHex = Text("hex");
+        if (byHex != null)
+            return Game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.LocationHex == byHex);
+        var anchor = ResolveArmy()?.LocationHex ?? EffectiveLocation;
+        return anchor == null ? null
+            : Game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.LocationHex == anchor);
+    }
+
+    public bool HasOpenEncounter(string characterId, string? hex) =>
+        hex != null && _db.Encounters.Any(e => !e.IsResolved && e.LocationHex == hex
+            && (e.CharacterId == characterId || e.CharacterId == null));
+
+    public bool HasDoubleAgentEvent(string nationId) =>
+        _db.GameEvents.Any(e => e.GameId == Game.Id && e.Type == "double_agent" && e.Data.Contains(nationId));
+
+    // PC propia o amiga visible (reglamento 440/444/448): la forja vale en ambas.
+    public PopulationCentre? ForgePopulationAt(string? hex) => hex == null ? null :
+        Game.Nations.SelectMany(n => n.PopulationCentres).FirstOrDefault(p => p.LocationHex == hex
+            && (p.NationId == Nation.Id
+                || (Nation.Relations.Any(r => r.TargetNationId == p.NationId && r.Level >= 1) && !p.IsHidden)));
+
+    public bool HasPendingMove(string characterId) =>
+        (Pending ?? new List<Order>()).Any(o => o.CharacterId == characterId
+            && o.Status == "pending" && OrderEstimateService.MoveCodes.Contains(o.Code));
+
     public Artifact? FindArtifact(string? id) =>
         id == null ? null : _db.Artifacts.FirstOrDefault(x => x.Id == id);
 
+    // Precio de mercado pronosticable para 310/320: base de la fila (semilla
+    // o PUR anterior) ± 960/965 resueltas del turno anterior, con la misma
+    // agregación que el resolve (si la puja queda por debajo, el resolve la
+    // tumba: se avisa aquí con su mensaje).
+    public int MarketForecastSellPrice(string canonicalProduct) =>
+        MarketForecastPrices(canonicalProduct).Sell;
+
+    public (int Buy, int Sell) MarketForecastPrices(string canonicalProduct)
+    {
+        var bases = MarketBasePrices();
+        var basePrices = bases.TryGetValue(canonicalProduct, out var found)
+            ? found
+            : Services.TurnProcessor.MarketRate(canonicalProduct);
+        var mod = PrevTurnPriceMod(canonicalProduct);
+        return (
+            Services.TurnProcessor.AdjustedBuyPrice(basePrices.Buy, mod),
+            Services.TurnProcessor.AdjustedSellPrice(basePrices.Sell, mod));
+    }
+
+    public Dictionary<string, (int Buy, int Sell)> MarketBasePrices()
+    {
+        var rows = _db.MarketPrices.Where(mp => mp.GameId == Game.Id).ToList();
+        var bases = new Dictionary<string, (int Buy, int Sell)>();
+        foreach (var product in Services.TurnProcessor.MarketProductList())
+        {
+            var row = rows.FirstOrDefault(r => r.Good == product);
+            bases[product] = row != null
+                ? (row.BuyPrice, row.SellPrice)
+                : Services.TurnProcessor.MarketRate(product);
+        }
+        return bases;
+    }
+
+    private int PrevTurnPriceMod(string canonicalProduct)
+    {
+        var openNumber = _db.Turns
+            .Where(t => t.GameId == Game.Id && t.Status == "orders_open")
+            .OrderByDescending(t => t.Number).Select(t => t.Number).FirstOrDefault();
+        if (openNumber == 0) return 0;
+        var prevTurnId = _db.Turns
+            .Where(t => t.GameId == Game.Id && t.Number == openNumber - 1 && t.Status != "orders_open")
+            .Select(t => t.Id).FirstOrDefault();
+        if (prevTurnId == null) return 0;
+        var triples = _db.Orders
+            .Where(o => o.TurnId == prevTurnId && o.Status == "resolved" && (o.Code == 960 || o.Code == 965))
+            .Select(o => new { o.Code, o.Parameters }).ToList();
+        var parsed = new List<(int Code, string? Product, int Pct)>();
+        foreach (var pendingOrder in triples)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(pendingOrder.Parameters ?? "{}");
+                var root = doc.RootElement;
+                var product = root.TryGetProperty("product", out var productEl) ? productEl.GetString() : null;
+                if (!Services.TurnProcessor.IsMarketProductName(product, out var canon)) continue;
+                var pct = root.TryGetProperty("percentage", out var pctEl) && pctEl.TryGetInt32(out var number) ? number : 1;
+                parsed.Add((pendingOrder.Code, canon, pct));
+            }
+            catch { }
+        }
+        return Services.TurnProcessor.PriceModPctFor(canonicalProduct, parsed);
+    }
     public bool ArtifactExists(string? id) =>
         id != null && _db.Artifacts.Any(x => x.Id == id);
 
@@ -118,10 +228,11 @@ public sealed class EstimateScope
                 && (Hostile(u.NationId, Nation.Id) || Hostile(Nation.Id, u.NationId)));
     }
 
+    // Igual que el resolve: sin tile no es tierra (era al revés y colaba OK).
     public bool IsLandHex(string? hex)
     {
         var tile = TileAt(hex);
-        return tile == null || (tile.Terrain != "water" && tile.Terrain != "ocean");
+        return tile != null && tile.Terrain != "water" && tile.Terrain != "ocean";
     }
 
     public bool ArtifactUsableByNation(Artifact a)
@@ -169,13 +280,57 @@ public sealed class EstimateScope
         .Select(a => new OrderFieldOptionDto(a.Id, $"{a.Name} @ {a.LocationHex}"))
         .ToList();
 
+    public List<OrderFieldOptionDto> NavyOptions(bool uncommandedOnly = false) => Nation.Navies
+        .Where(v => !uncommandedOnly || v.CommanderId == null)
+        .Select(v => new OrderFieldOptionDto(v.Id, $"{v.Warships}W/{v.Transports}T @ {v.LocationHex}"))
+        .ToList();
+
     public List<OrderFieldOptionDto> KnownSpellOptions(Services.SpellType type) => Character.Spells
         .Where(s => s.IsKnown && !s.IsLost && Services.SpellCatalog.Get(s.SpellId)?.Type == type)
         .Select(s => new OrderFieldOptionDto(s.SpellId.ToString(),
             $"#{s.SpellId} {OrderTexts.SpellDisplayName(Lang, s.SpellId, Services.SpellCatalog.Get(s.SpellId)?.Name ?? "?")}"))
         .ToList();
 
+    public List<OrderFieldOptionDto> MarketProductOptions()
+    {
+        // Una orden de compra/venta por material y turno: se ocultan los
+        // materiales con orden de mercado pendiente (310/315/320/325).
+        // Se consulta la BD (no scope.Pending: RequiresFor construye su
+        // propio scope antes de que Pending se cargue).
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var turnId = _db.Turns.Where(t => t.GameId == Game.Id && t.Status == "orders_open")
+            .OrderByDescending(t => t.Number).Select(t => t.Id).FirstOrDefault();
+        if (turnId != null)
+        {
+            var codes = new[] { 310, 315, 320, 325 };
+            var parss = _db.Orders
+                .Where(o => o.GameId == Game.Id && o.TurnId == turnId && o.NationId == Nation.Id
+                    && o.Status == "pending" && codes.Contains(o.Code))
+                .Select(o => o.Parameters).ToList();
+            foreach (var pars in parss)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(pars);
+                    if (doc.RootElement.TryGetProperty("product", out var p)
+                        && p.ValueKind == JsonValueKind.String
+                        && Services.TurnProcessor.IsMarketProductName((p.GetString() ?? "").Trim(), out var canon))
+                        taken.Add(canon);
+                }
+                catch { }
+            }
+        }
+        return Services.TurnProcessor.MarketProductList()
+            .Where(p => !taken.Contains(p))
+            .Select(p => new OrderFieldOptionDto(p, OrderTexts.ProductName(Lang, p))).ToList();
+    }
+
     public List<OrderFieldOptionDto> AllNations() => Game.Nations
+        .Select(n => new OrderFieldOptionDto(n.Id, $"{OrderTexts.NationDisplayName(Lang, n.Name)} ({OrderTexts.AllegianceName(Lang, n.Allegiance)})"))
+        .ToList();
+
+    public List<OrderFieldOptionDto> OtherNations() => Game.Nations
+        .Where(n => n.Id != Nation.Id)
         .Select(n => new OrderFieldOptionDto(n.Id, $"{OrderTexts.NationDisplayName(Lang, n.Name)} ({OrderTexts.AllegianceName(Lang, n.Allegiance)})"))
         .ToList();
 

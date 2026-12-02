@@ -3,17 +3,19 @@ namespace MEPBMmanager.Domain.Constants;
 /// <summary>
 /// Habilidades especiales del módulo Third Age 2950, una por nación según su
 /// página de la wiki (sección "Special Abilities", p. ej. /2950/woodmen).
-/// Solo NOMBRA: cada ID describe una regla del módulo; la columna Hook indica
-/// dónde debe aplicarse en el backend (hoy ninguna está aplicada).
+/// Cada ID describe una regla del módulo; la columna Hook indica dónde se
+/// aplica en el backend (casi todas aplicadas; ver PENDIENTE abajo).
 /// Claves de nación = slugs de Map2950Seeder (woodmen, northmen, ...).
+/// PENDIENTE: FORCE_MARCH_HARDY sin comida y quieto (+1-2 moral): necesita
+/// hook en fase de economía/turno (hoy solo cubre moviendo/forzando).
 /// </summary>
 public static class NationAbilities
 {
-    // ── Marcha forzada / moral ──────────────────────────────────────────
-    // FORCE_MARCH_NONE: marchar sin perder moral. Hook: ProcessForceMarch.
-    // FORCE_MARCH_FED_12: 1-2 con comida, 2-5 sin comida. Hook: idem.
-    // FORCE_MARCH_HARDY: 1-2 forzando con comida; sin comida +1-2 quieto,
-    //   -1-2 moviendo, -2-5 forzando. Hook: idem + MovementResolver (unfed).
+    // ── Marcha forzada / moral (base orden 860: 1-5 plano) ────────────────
+    // FORCE_MARCH_NONE: 0. Hook: ProcessForceMarch (ForceMarchLossDice).
+    // FORCE_MARCH_FED_12: 1-2 con comida, 2-5 sin ella. Hook: idem.
+    // FORCE_MARCH_HARDY: 1-2 forzando con comida; sin comida +1-2 quieto
+    //   (PENDIENTE), -1-2 moviendo, -2-5 forzando. Hook: idem + MovementResolver.
     // ── Reclutas (training base al reclutar) ────────────────────────────
     // RECRUIT_TRAINING_20/25, _HI_30 (solo HI), _MA_25 (solo MA). Hook: reclutas.
     // ── Nombrar personajes (tope 40 con la orden) ───────────────────────
@@ -22,18 +24,22 @@ public static class NationAbilities
     // ── Mercado / barcos / fuertes / contratación ──────────────────────
     // MARKET_BUY_20 (-20% comprar), MARKET_SELL_20 (+20% vender). Hook: mercado.
     // SHIP_TIMBER_750/500 (madera por barco). Hook: ProcessMakeWarships/Transports.
-    // FORT_HALF_TIMBER (50% madera). Hook: ProcessFortifyPC (hoy no cobra).
+    // FORT_HALF_TIMBER (50% madera). Hook: ProcessFortifyPC.
     // HIRE_FREE (contratar gratis), START_MORALE_40. Hook: ProcessHireArmy.
     // ── Rangos efectivos ────────────────────────────────────────────────
     // SCOUT_DOUBLE (905,910,915,920,925,930 al doble), SCOUT_AS_50 (idem a 50),
     // UNCOVER_AS_40 (585 a 40), AGENT_PLUS_20 (615,620 +20). Hook: esas órdenes
-    // (hoy ni tiran habilidad).
+    // (ScoutSkill/UncoverSkill/AssassinSkill).
     // ── Personajes nuevos ───────────────────────────────────────────────
     // NEWCHAR_STEALTH / NEWCHAR_CHALLENGE (probabilidad/bonus). Hook: nombrar.
     // ── Magia ───────────────────────────────────────────────────────────
     // LOST_SPELL_<id> (hechizo perdido aprendible). Hook: ProcessPrenticeMagery
-    // (hoy da al azar de todo el catálogo).
-    // NO_STORMS (inmune a tormentas/perderse). Hook: inexistente (no hay tormentas).
+    // (CanLearnLostSpell) + validación/formularios de 705/940.
+    // NO_STORMS (inmune a tormentas). Hook: ApplyStorms (MovementResolver).
+    // NOTA DISEÑO: la wiki no concede 502/504/510 a ninguna nación (quedarían
+    // muertos: implementados pero inalcanzables). Se otorgan por temática:
+    // 502/504 Spirit Mastery ofensivos a magos oscuros, 510 Conjure Food a
+    // mago blanco y montaraces.
 
     /// <summary>Nación (slug) → IDs de habilidad.</summary>
     public static readonly IReadOnlyDictionary<string, string[]> ByNationSlug =
@@ -42,18 +48,18 @@ public static class NationAbilities
             ["woodmen"] = ["NEWCHAR_STEALTH", "NEWCHAR_CHALLENGE", "SCOUT_DOUBLE", "FORCE_MARCH_HARDY"],
             ["northmen"] = ["NAME_EMISSARY_40", "MARKET_BUY_20", "MARKET_SELL_20", "RECRUIT_TRAINING_20", "SHIP_TIMBER_750"],
             ["riders-of-rohan"] = ["RECRUIT_TRAINING_20", "NAME_COMMANDER_40", "FORCE_MARCH_NONE", "LOST_SPELL_508"],
-            ["dunadan-rangers"] = ["RECRUIT_TRAINING_20", "FORCE_MARCH_FED_12", "FORT_HALF_TIMBER", "NAME_MAGE_40"],
+            ["dunadan-rangers"] = ["RECRUIT_TRAINING_20", "FORCE_MARCH_FED_12", "FORT_HALF_TIMBER", "NAME_MAGE_40", "LOST_SPELL_510"],
             ["silvan-elves"] = ["SHIP_TIMBER_500", "RECRUIT_TRAINING_25", "NEWCHAR_STEALTH", "FORCE_MARCH_FED_12"],
             ["northern-gondor"] = ["NAME_COMMANDER_40", "FORCE_MARCH_FED_12", "FORT_HALF_TIMBER", "RECRUIT_TRAINING_20"],
             ["southern-gondor"] = ["RECRUIT_TRAINING_20", "FORCE_MARCH_FED_12", "FORT_HALF_TIMBER", "NAME_MAGE_40"],
             ["dwarves"] = ["RECRUIT_TRAINING_HI_30", "FORCE_MARCH_NONE", "FORT_HALF_TIMBER", "SCOUT_AS_50"],
             ["sinda-elves"] = ["SHIP_TIMBER_500", "RECRUIT_TRAINING_25", "NEWCHAR_STEALTH", "FORCE_MARCH_FED_12"],
             ["noldo-elves"] = ["RECRUIT_TRAINING_25", "FORCE_MARCH_NONE", "UNCOVER_AS_40", "NEWCHAR_STEALTH"],
-            ["witch-king"] = ["NAME_COMMANDER_40", "FORCE_MARCH_HARDY", "LOST_SPELL_244", "LOST_SPELL_512"],
+            ["witch-king"] = ["NAME_COMMANDER_40", "FORCE_MARCH_HARDY", "LOST_SPELL_244", "LOST_SPELL_512", "LOST_SPELL_502"],
             ["dragon-lord"] = ["NEWCHAR_STEALTH", "LOST_SPELL_314", "SCOUT_DOUBLE", "FORCE_MARCH_HARDY"],
-            ["dog-lord"] = ["RECRUIT_TRAINING_20", "FORCE_MARCH_HARDY", "LOST_SPELL_508", "NEWCHAR_STEALTH"],
+            ["dog-lord"] = ["RECRUIT_TRAINING_20", "FORCE_MARCH_HARDY", "LOST_SPELL_508", "NEWCHAR_STEALTH", "LOST_SPELL_504"],
             ["cloud-lord"] = ["AGENT_PLUS_20", "NEWCHAR_STEALTH", "UNCOVER_AS_40", "NAME_AGENT_40"],
-            ["blind-sorcerer"] = ["NO_STORMS", "NAME_MAGE_40", "LOST_SPELL_246", "LOST_SPELL_512"],
+            ["blind-sorcerer"] = ["NO_STORMS", "NAME_MAGE_40", "LOST_SPELL_246", "LOST_SPELL_512", "LOST_SPELL_502", "LOST_SPELL_504"],
             ["ice-king"] = ["NEWCHAR_STEALTH", "NAME_AGENT_40", "LOST_SPELL_246", "FORCE_MARCH_HARDY"],
             ["quiet-avenger"] = ["SCOUT_DOUBLE", "UNCOVER_AS_40", "NAME_EMISSARY_40", "NAME_COMMANDER_40"],
             ["fire-king"] = ["HIRE_FREE", "START_MORALE_40", "FORCE_MARCH_HARDY", "LOST_SPELL_248", "LOST_SPELL_512"],
@@ -62,7 +68,7 @@ public static class NationAbilities
             ["corsairs"] = ["NO_STORMS", "SHIP_TIMBER_750", "NEWCHAR_CHALLENGE"],
             ["rhun-easterlings"] = ["NAME_COMMANDER_40", "FORCE_MARCH_HARDY", "NEWCHAR_CHALLENGE"],
             ["dunlendings"] = ["NEWCHAR_CHALLENGE", "SCOUT_DOUBLE", "NAME_AGENT_40"],
-            ["white-wizard"] = ["HIRE_FREE", "RECRUIT_TRAINING_MA_25", "NAME_COMMANDER_40", "NEWCHAR_CHALLENGE"],
+            ["white-wizard"] = ["HIRE_FREE", "RECRUIT_TRAINING_MA_25", "NAME_COMMANDER_40", "NEWCHAR_CHALLENGE", "LOST_SPELL_510"],
             ["khand-easterlings"] = ["NAME_COMMANDER_40", "NEWCHAR_CHALLENGE", "FORCE_MARCH_HARDY"],
         };
 
@@ -98,6 +104,9 @@ public static class NationAbilities
             ["LOST_SPELL_314"] = "Learnable: Teleport (314)",
             ["LOST_SPELL_246"] = "Learnable: Summon Storms (246)",
             ["LOST_SPELL_248"] = "Learnable: Fanaticism (248)",
+            ["LOST_SPELL_502"] = "Learnable: Weakness (502)",
+            ["LOST_SPELL_504"] = "Learnable: Sickness (504)",
+            ["LOST_SPELL_510"] = "Learnable: Conjure Food (510)",
             ["NO_STORMS"] = "Immune to storms and getting lost at sea",
             ["HIRE_FREE"] = "Free army hire",
             ["START_MORALE_40"] = "New armies with morale 40",
@@ -135,6 +144,9 @@ public static class NationAbilities
             ["LOST_SPELL_314"] = "Aprendible: Teleport (314)",
             ["LOST_SPELL_246"] = "Aprendible: Summon Storms (246)",
             ["LOST_SPELL_248"] = "Aprendible: Fanaticism (248)",
+            ["LOST_SPELL_502"] = "Aprendible: Weakness (502)",
+            ["LOST_SPELL_504"] = "Aprendible: Sickness (504)",
+            ["LOST_SPELL_510"] = "Aprendible: Conjure Food (510)",
             ["NO_STORMS"] = "Inmunes a tormentas y perderse en el mar",
             ["HIRE_FREE"] = "Contratar ejércitos gratis",
             ["START_MORALE_40"] = "Ejércitos nuevos con moral 40",
@@ -223,7 +235,7 @@ public static class NationAbilities
         HasForNation(nationNameOrSlug, "AGENT_PLUS_20") ? agentRank + 20 : agentRank;
 
     /// <summary>Hechizos perdidos del catálogo (solo investigables con acceso).</summary>
-    public static readonly HashSet<int> LostSpellIds = [244, 246, 248, 314, 508, 512];
+    public static readonly HashSet<int> LostSpellIds = [244, 246, 248, 314, 502, 504, 508, 510, 512];
 
     public static bool CanLearnLostSpell(string? nationNameOrSlug, int spellId) =>
         LostSpellIds.Contains(spellId) && HasForNation(nationNameOrSlug, $"LOST_SPELL_{spellId}");
@@ -278,4 +290,19 @@ public static class NationAbilities
     /// <summary>Oro por contratar ejército (5000; 0 con HIRE_FREE).</summary>
     public static int HireArmyCost(string? nationNameOrSlug) =>
         HasForNation(nationNameOrSlug, "HIRE_FREE") ? 0 : 5000;
+
+    /// <summary>
+    /// Dado de moral al forzar marcha (orden 860, base 1-5 plano):
+    /// NONE = 0; FED_12/HARDY = 1-2 con comida y 2-5 sin ella;
+    /// resto de naciones = 1-5 en ambos casos.
+    /// </summary>
+    public static (int Min, int Max) ForceMarchLossDice(string? nationNameOrSlug, bool fed)
+    {
+        if (HasForNation(nationNameOrSlug, "FORCE_MARCH_NONE"))
+            return (0, 0);
+        if (HasForNation(nationNameOrSlug, "FORCE_MARCH_FED_12")
+            || HasForNation(nationNameOrSlug, "FORCE_MARCH_HARDY"))
+            return fed ? (1, 2) : (2, 5);
+        return (1, 5);
+    }
 }

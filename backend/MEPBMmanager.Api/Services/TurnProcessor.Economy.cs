@@ -13,6 +13,70 @@ public sealed partial class TurnProcessor
     // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
     //  FASE ECONÃ“MICA
     // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+    // Libro del turno (informe): apertura, lineas economicas y mercado por
+    // nacion. Se vuelca en TurnResult.Content como "nationLedger".
+    private readonly Dictionary<string, int[]> _openingStocks = new();
+    private readonly Dictionary<string, (int Income, int Upkeep, string? Forced, int TaxRate,
+        int FoodUsed, int ProdTimber, int ProdLeather, int ProdBronze, int ProdSteel)> _econLines = new();
+    private readonly Dictionary<string, List<object>> _marketBought = new();
+    private readonly Dictionary<string, List<object>> _marketSold = new();
+
+    private static int[] StockSnapshot(Nation nation) => new[]
+    {
+        nation.Gold, nation.Food, nation.Timber, nation.Leather,
+        nation.Bronze, nation.Steel, nation.Mithril, nation.Mounts
+    };
+
+    private void LedgerBought(string nationId, string product, int amount, int spent)
+    {
+        if (!_marketBought.TryGetValue(nationId, out var list))
+            _marketBought[nationId] = list = new List<object>();
+        list.Add(new { product, amount, spent });
+    }
+
+    private void LedgerSold(string nationId, string product, int amount, int earned)
+    {
+        if (!_marketSold.TryGetValue(nationId, out var list))
+            _marketSold[nationId] = list = new List<object>();
+        list.Add(new { product, amount, earned });
+    }
+
+    private static object StocksObject(int[] stocks) => new
+    {
+        gold = stocks[0], food = stocks[1], timber = stocks[2], leather = stocks[3],
+        bronze = stocks[4], steel = stocks[5], mithril = stocks[6], mounts = stocks[7]
+    };
+
+    private List<object> BuildNationLedger(Game game)
+    {
+        var ledger = new List<object>();
+        foreach (var nation in game.Nations)
+        {
+            if (!_openingStocks.TryGetValue(nation.Id, out var opening))
+                opening = StockSnapshot(nation);
+            _econLines.TryGetValue(nation.Id, out var lines);
+            ledger.Add(new
+            {
+                nationId = nation.Id,
+                nation = nation.Name,
+                opening = StocksObject(opening),
+                closing = StocksObject(StockSnapshot(nation)),
+                income = lines.Income,
+                upkeep = lines.Upkeep,
+                forced = lines.Forced,
+                taxRate = lines.TaxRate,
+                foodUsed = lines.FoodUsed,
+                prodTimber = lines.ProdTimber,
+                prodLeather = lines.ProdLeather,
+                prodBronze = lines.ProdBronze,
+                prodSteel = lines.ProdSteel,
+                marketBought = _marketBought.TryGetValue(nation.Id, out var bought) ? bought : new List<object>(),
+                marketSold = _marketSold.TryGetValue(nation.Id, out var sold) ? sold : new List<object>()
+            });
+        }
+        return ledger;
+    }
+
     private List<object> ProcessEconomy(Game game, int seasonBonus)
     {
         var results = new List<object>();
@@ -74,13 +138,39 @@ public sealed partial class TurnProcessor
                 foreach (var pc in nation.PopulationCentres)
                     pc.Loyalty = Math.Clamp(pc.Loyalty + drift, 1, 100);
 
-            // Consumo de ejÃ©rcitos
+            // Consumo de ejércitos
+            var foodUsed = 0;
             foreach (var army in nation.Armies)
             {
+                // Orden: almacenes de la PC (propia o amiga) en el hex,
+                // luego tren, luego reserva nacional.
                 var foodCost = GetArmyFoodCost(army);
-                var fromTrain = Math.Min(army.Food, foodCost);
+                foodUsed += foodCost;
+                var remaining = foodCost;
+                var own = game.Nations.SelectMany(n => n.PopulationCentres)
+                    .FirstOrDefault(p => p.LocationHex == army.LocationHex && p.NationId == nation.Id);
+                if (own != null)
+                {
+                    var take = Math.Min(own.Stores, remaining);
+                    own.Stores -= take;
+                    remaining -= take;
+                }
+                if (remaining > 0)
+                {
+                    var ally = game.Nations.SelectMany(n => n.PopulationCentres)
+                        .FirstOrDefault(p => p.LocationHex == army.LocationHex
+                            && p.NationId != nation.Id && !p.IsHidden
+                            && SameOrFriendly(game, nation.Id, p.NationId));
+                    if (ally != null)
+                    {
+                        var take = Math.Min(ally.Stores, remaining);
+                        ally.Stores -= take;
+                        remaining -= take;
+                    }
+                }
+                var fromTrain = Math.Min(army.Food, remaining);
                 army.Food -= fromTrain;
-                nation.Food -= foodCost - fromTrain;
+                nation.Food -= remaining - fromTrain;
 
                 if (nation.Food < 0)
                 {
@@ -97,11 +187,18 @@ public sealed partial class TurnProcessor
                 }
             }
 
-            // ProducciÃ³n de recursos bÃ¡sica
-            nation.Timber += 50 + seasonBonus;
-            nation.Leather += 30 + seasonBonus;
-            nation.Bronze += 20;
-            nation.Steel += 10;
+            // Producción de recursos básica
+            var prodTimber = 50 + seasonBonus;
+            var prodLeather = 30 + seasonBonus;
+            const int prodBronze = 20;
+            const int prodSteel = 10;
+            nation.Timber += prodTimber;
+            nation.Leather += prodLeather;
+            nation.Bronze += prodBronze;
+            nation.Steel += prodSteel;
+
+            _econLines[nation.Id] = (pcIncome, upkeep, forcedNote, nation.TaxRate,
+                foodUsed, prodTimber, prodLeather, prodBronze, prodSteel);
 
             results.Add(new
             {
