@@ -45,7 +45,8 @@ public class DuoGameTests
     {
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, userId) };
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
-        return new GamesController(harness.Db, new FakeEmails(), harness.Config)
+        return new GamesController(harness.Db, new FakeEmails(), harness.Config,
+            new GameStartService(harness.Db, new FakeEmails(), harness.Config))
         { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 

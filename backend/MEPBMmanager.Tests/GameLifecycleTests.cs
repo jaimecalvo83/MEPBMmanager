@@ -51,7 +51,8 @@ public class GameLifecycleTests
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, userId) };
         if (testAdmin) claims.Add(new Claim(ClaimTypes.Role, Roles.TestAdmin));
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
-        return new GamesController(harness.Db, harness.Emails, harness.Config)
+        return new GamesController(harness.Db, harness.Emails, harness.Config,
+            new GameStartService(harness.Db, harness.Emails, harness.Config))
         { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 

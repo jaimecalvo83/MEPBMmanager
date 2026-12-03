@@ -57,6 +57,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddScoped<TurnProcessor>();
+builder.Services.AddScoped<GameStartService>();
 builder.Services.AddScoped<CombatResolver>();
 builder.Services.AddScoped<TurnReportService>();
 builder.Services.AddScoped<NationSnapshotService>();

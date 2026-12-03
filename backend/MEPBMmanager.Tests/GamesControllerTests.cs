@@ -54,7 +54,8 @@ public class GamesControllerTests
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, userId), new(ClaimTypes.Name, userId) };
         if (testAdmin) claims.Add(new Claim(ClaimTypes.Role, Roles.TestAdmin));
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
-        return new GamesController(h.Db, h.Emails, h.Config)
+        return new GamesController(h.Db, h.Emails, h.Config,
+            new GameStartService(h.Db, h.Emails, h.Config))
         { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 
