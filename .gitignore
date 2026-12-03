@@ -51,3 +51,6 @@ query.sql
 digitize_*.py
 !frontend/tools/map/digitize_*.py
 .opencode/
+# Artefactos de `tsc -b` junto a vite.config.ts (no se versionan)
+frontend/packages/web/vite.config.js
+frontend/packages/web/vite.config.d.ts
