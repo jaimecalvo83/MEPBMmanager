@@ -119,7 +119,7 @@ public sealed partial class TurnProcessor
     }
 
     private (int Buy, int Sell) CurrentBasePrices(string product) =>
-        _marketRows.TryGetValue((product ?? "").ToLower(), out var row)
+        _marketRows.TryGetValue(product.ToLower(), out var row)
             ? (row.BuyPrice, row.SellPrice)
             : MarketRate(product);
 
@@ -371,7 +371,7 @@ public sealed partial class TurnProcessor
         if (requested <= 0) return MakeResult(order, "Amount must be positive", false);
 
         var (buyPrice, _) = AdjustedMarketRate(product);
-        var effectiveBuy = NationAbilities.MarketBuyPrice(order.Nation?.Name, buyPrice);
+        var effectiveBuy = NationAbilities.MarketBuyPrice(order.Nation.Name, buyPrice);
         var available = _marketBuyLeft.GetValueOrDefault(product);
         var amount = Math.Min(requested, available);
         if (order.Nation.Gold < amount * effectiveBuy) amount = order.Nation.Gold / effectiveBuy;
@@ -405,7 +405,7 @@ public sealed partial class TurnProcessor
 
         // No longer checking city stock - sell from all cities proportionally
         var (_, sellPrice) = AdjustedMarketRate(product);
-        var effectiveSell = NationAbilities.MarketSellPrice(order.Nation?.Name, sellPrice);
+        var effectiveSell = NationAbilities.MarketSellPrice(order.Nation.Name, sellPrice);
 
         // Check if the requested price is above the market forecast (don't sell if price too high)
         if (parameters.TryGetValue("price", out var prEl))
@@ -456,7 +456,7 @@ public sealed partial class TurnProcessor
         var pct = parameters.TryGetValue("percentage", out var pe) ? Math.Clamp(pe.GetInt32(), 0, 100) : 100;
 
         var (_, sellPrice) = AdjustedMarketRate(product);
-        var effectiveSell = NationAbilities.MarketSellPrice(order.Nation?.Name, sellPrice);
+        var effectiveSell = NationAbilities.MarketSellPrice(order.Nation.Name, sellPrice);
         var stock = GetStock(order.Nation, product);
         var wanted = stock * pct / 100;
         var amount = wanted;

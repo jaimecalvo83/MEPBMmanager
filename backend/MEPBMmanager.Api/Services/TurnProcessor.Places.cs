@@ -181,7 +181,7 @@ public sealed partial class TurnProcessor
             var given = (nEl.GetString() ?? "").Trim();
             if (given.Length > 0) return given[..Math.Min(60, given.Length)];
         }
-        var pool = CampNamePools.TryGetValue(order.Nation?.Name ?? "", out var names) ? names : GenericCampNames;
+        var pool = CampNamePools.TryGetValue(order.Nation.Name, out var names) ? names : GenericCampNames;
         return pool[_rng.Next(pool.Length)];
     }
 
@@ -298,7 +298,7 @@ public sealed partial class TurnProcessor
             return MakeResult(order, $"Must build exactly one level (next: {(cur + 1 <= 4 ? ladder[cur + 1] : "none")})", false);
         var fort = ladder[want];
         // Costes D-2. Madera de stores del PC.
-        int timber = NationAbilities.FortTimberCost(order.Nation?.Name, fort ?? "palisade");
+        int timber = NationAbilities.FortTimberCost(order.Nation.Name, fort ?? "palisade");
         int gold = NationAbilities.FortGoldCost(fort ?? "palisade");
         if (pc.Stores < timber || order.Nation.Gold < gold)
             return MakeResult(order, $"Insufficient stores: need {timber} timber and {gold} gold", false);

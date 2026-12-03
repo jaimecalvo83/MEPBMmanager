@@ -247,7 +247,7 @@ public sealed partial class OrderEstimateService
     private static readonly HashSet<int> ConjuringDamageSpells = new() { 502, 504, 506 };
     private static readonly HashSet<int> ConjuringSummonSpells = new() { 508, 510, 512 };
 
-    private static List<OrderFieldSpecDto> ConjuringFields(EstimateScope scope, string lang)
+    private static List<OrderFieldSpecDto> ConjuringFields(EstimateScope scope, string? lang)
     {
         string L(string key) => OrderTexts.Get(lang, key);
         var fields = new List<OrderFieldSpecDto>

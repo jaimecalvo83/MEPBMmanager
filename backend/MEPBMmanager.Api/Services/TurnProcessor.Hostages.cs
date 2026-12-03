@@ -29,7 +29,7 @@ public sealed partial class TurnProcessor
         if (target.LocationHex != order.Character?.LocationHex)
             return MakeResult(order, "Target must be at the same location", false);
 
-        var roll = NationAbilities.AssassinSkill(order.Nation?.Name, order.Character.AgentSkill) + _rng.Next(1, 7)
+        var roll = NationAbilities.AssassinSkill(order.Nation.Name, order.Character.AgentSkill) + _rng.Next(1, 7)
             - CounterSpyPenalty(target.LocationHex, order.NationId);
         var targetDefense = target.CommandSkill / 2 + _rng.Next(1, 7);
         var success = roll > targetDefense;

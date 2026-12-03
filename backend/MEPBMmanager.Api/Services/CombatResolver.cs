@@ -330,7 +330,7 @@ public class CombatResolver
         return 1.0;
     }
 
-    private double RelationMultiplier(Game game, string nationId, string targetNationId)
+    private double RelationMultiplier(Game game, string nationId, string? targetNationId)
     {
         var rel = game.Nations.SelectMany(n => n.Relations)
             .FirstOrDefault(r => r.NationId == nationId && r.TargetNationId == targetNationId);

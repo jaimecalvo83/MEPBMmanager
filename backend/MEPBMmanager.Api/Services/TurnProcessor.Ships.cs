@@ -99,7 +99,7 @@ public sealed partial class TurnProcessor
         // en madera); con poco material se construyen los que se pueda.
         // (La madera sale de la reserva nacional, no de stores del PC.)
         const int goldPerWarship = 1000;
-        var timberPerWarship = NationAbilities.ShipTimberCost(order.Nation?.Name);
+        var timberPerWarship = NationAbilities.ShipTimberCost(order.Nation.Name);
         amount = Math.Min(amount, Math.Min(order.Nation.Timber / timberPerWarship, order.Nation.Gold / goldPerWarship));
         if (amount <= 0)
             return MakeResult(order, $"Insufficient resources for warships (need {goldPerWarship}g, {timberPerWarship} timber each)", false);
@@ -135,7 +135,7 @@ public sealed partial class TurnProcessor
 
         // Reglamento: igual que guerra (1500 + 1000, dto. nacional en madera).
         const int goldPerTransport = 1000;
-        var timberPerTransport = NationAbilities.ShipTimberCost(order.Nation?.Name);
+        var timberPerTransport = NationAbilities.ShipTimberCost(order.Nation.Name);
         amount = Math.Min(amount, Math.Min(order.Nation.Timber / timberPerTransport, order.Nation.Gold / goldPerTransport));
         if (amount <= 0)
             return MakeResult(order, $"Insufficient resources for transports (need {goldPerTransport}g, {timberPerTransport} timber each)", false);

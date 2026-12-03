@@ -20,7 +20,7 @@ public sealed partial class TurnProcessor
         if (!parameters.TryGetValue("spellId", out var sidEl)
             || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
             || def.Type != SpellType.Heal
-            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation.Name, def.Id))
             || !order.Character!.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known healing spell (spellId)", false);
 
@@ -65,7 +65,7 @@ public sealed partial class TurnProcessor
         if (!parameters.TryGetValue("spellId", out var sidEl)
             || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
             || def.Type != SpellType.Conjuring
-            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation.Name, def.Id))
             || !order.Character!.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known conjuring spell (spellId)", false);
 
@@ -200,7 +200,7 @@ public sealed partial class TurnProcessor
         if (parameters.TryGetValue("spellId", out var sidEl) && SpellCatalog.Get(ParamInt(sidEl) ?? -1) is { } byId)
         {
             def = byId;
-            if (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
+            if (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation.Name, def.Id))
                 return MakeResult(order, $"Lost spell {def.Name} is not available to your nation", false);
         }
         else
@@ -210,7 +210,7 @@ public sealed partial class TurnProcessor
                 .Select(s => s.SpellId)
                 .ToHashSet();
             var candidates = SpellCatalog.All
-                .Where(s => !known.Contains(s.Id) && (!s.IsLost || NationAbilities.CanLearnLostSpell(order.Nation?.Name, s.Id)))
+                .Where(s => !known.Contains(s.Id) && (!s.IsLost || NationAbilities.CanLearnLostSpell(order.Nation.Name, s.Id)))
                 .ToList();
             if (candidates.Count == 0)
                 return MakeResult(order, "All spells already known", false);
@@ -292,7 +292,7 @@ public sealed partial class TurnProcessor
         if (!parameters.TryGetValue("spellId", out var sidEl)
             || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
             || def.Type != SpellType.Lore
-            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation.Name, def.Id))
             || !order.Character!.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known lore spell (spellId)", false);
 
@@ -525,7 +525,7 @@ public sealed partial class TurnProcessor
         if (!parameters.TryGetValue("spellId", out var sidEl)
             || SpellCatalog.Get(ParamInt(sidEl) ?? -1) is not { } def
             || def.Type != SpellType.Combat
-            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation?.Name, def.Id))
+            || (def.IsLost && !NationAbilities.CanLearnLostSpell(order.Nation.Name, def.Id))
             || !order.Character.Spells.Any(s => s.SpellId == def.Id && s.IsKnown && !s.IsLost))
             return MakeResult(order, "Info must contain a valid known combat spell (spellId)", false);
         order.Character.MageSkill = Math.Min(100, order.Character.MageSkill + 1);

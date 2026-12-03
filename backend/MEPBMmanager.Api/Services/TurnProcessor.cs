@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using MEPBMmanager.Domain.Constants;
 using MEPBMmanager.Domain.Entities;
 using MEPBMmanager.Infrastructure.Data;
@@ -704,7 +704,7 @@ public sealed partial class TurnProcessor
         game.Nations.SelectMany(n => n.Armies).FirstOrDefault(a => a.Id == id);
 
 
-    private static bool SameOrFriendly(Game game, string myNationId, string otherNationId)
+    private static bool SameOrFriendly(Game game, string myNationId, string? otherNationId)
     {
         if (myNationId == otherNationId) return true;
         var rel = game.Nations.FirstOrDefault(n => n.Id == myNationId)?.Relations
@@ -752,7 +752,7 @@ public sealed partial class TurnProcessor
             orderId = order.Id,
             code = order.Code,
             character = order.Character?.Name,
-            nation = order.Nation?.Name,
+            nation = order.Nation.Name,
             success,
             message,
             status = order.Status,

@@ -121,7 +121,7 @@ public static class OrderTexts
     };
 
     public static string NationDisplayName(string? lang, string name) =>
-        lang == "es" && NationEs.TryGetValue(name ?? "", out var es) ? es : name;
+        lang == "es" && NationEs.TryGetValue(name, out var es) ? es : name;
 
     public static string SpellDisplayName(string? lang, int spellId, string fallback) =>
         lang == "es" && SpellDefinitionsEs.NamesEs.TryGetValue(spellId, out var n) ? n : fallback;

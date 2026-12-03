@@ -19,7 +19,7 @@ public sealed partial class TurnProcessor
         if (order.Character.EmissarySkill <= 0) return MakeResult(order, "Needs emissary skill", false);
         _rumourCoverNationIds.Add(order.NationId);
         order.Status = "resolved";
-        order.Result = $"False rumours spread to shield {order.Nation?.Name ?? order.NationId}";
+        order.Result = $"False rumours spread to shield {order.Nation.Name}";
         return MakeResult(order, order.Result);
     }
 
@@ -81,8 +81,9 @@ public sealed partial class TurnProcessor
     }
 
 
-    private static void SetMutualRelation(Order order, Game game, string otherNationId, int level)
+    private static void SetMutualRelation(Order order, Game game, string? otherNationId, int level)
     {
+        if (otherNationId == null) return;
         var fwd = order.Nation.Relations.FirstOrDefault(r => r.TargetNationId == otherNationId);
         if (fwd == null)
         {

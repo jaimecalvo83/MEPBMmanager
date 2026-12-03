@@ -213,7 +213,7 @@ public sealed class EstimateScope
     public string? CapitalHex => Nation.PopulationCentres.FirstOrDefault(p => p.IsCapital)?.LocationHex;
     public bool AtCapital => CapitalHex != null && CapitalHex == EffectiveLocation;
 
-    public bool IsSameOrFriendlyNation(string a, string b) => a == b ||
+    public bool IsSameOrFriendlyNation(string a, string? b) => a == b ||
         (Game.Nations.FirstOrDefault(x => x.Id == a)?.Relations.FirstOrDefault(r => r.TargetNationId == b)?.Level ?? 0) >= 1;
 
     public bool HasEnemyForces(string? hex)

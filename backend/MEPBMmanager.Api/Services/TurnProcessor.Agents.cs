@@ -242,7 +242,7 @@ public sealed partial class TurnProcessor
     private object ProcessUncoverSecrets(Order order, Dictionary<string, JsonElement> p, Game game)
     {
         if (order.Character == null) return MakeResult(order, "No character", false);
-        var eff = NationAbilities.UncoverSkill(order.Nation?.Name, order.Character.EmissarySkill);
+        var eff = NationAbilities.UncoverSkill(order.Nation.Name, order.Character.EmissarySkill);
         var roll = eff + _rng.Next(1, 7);
         if (roll < 12)
         {
@@ -279,7 +279,7 @@ public sealed partial class TurnProcessor
         var secrets = new List<Secret>();
         foreach (var pc in foreigners.SelectMany(n => n.PopulationCentres)
             .Where(p => !p.IsHidden).OrderByDescending(p => PcSizeRank(p.Size)).ThenBy(p => p.Name))
-            secrets.Add(new Secret(pc.NationId, pc.Nation?.Name ?? "?",
+            secrets.Add(new Secret(pc.NationId ?? "", pc.Nation?.Name ?? "?",
                 $"PC {pc.Name} ({pc.Nation?.Name ?? "?"}) at {pc.LocationHex}, {pc.Size}"));
         foreach (var army in foreigners.SelectMany(n => n.Armies).OrderBy(a => a.Name))
             secrets.Add(new Secret(army.NationId, army.Nation?.Name ?? "?",
@@ -330,7 +330,7 @@ public sealed partial class TurnProcessor
         var follow = p.TryGetValue("follow", out var fEl)
             && (fEl.ValueKind == System.Text.Json.JsonValueKind.True
                 || (fEl.ValueKind == System.Text.Json.JsonValueKind.String && (fEl.GetString() ?? "").ToLower() is "y" or "yes" or "true"));
-        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 905, order.Character?.AgentSkill ?? 0, order.Character?.CommandSkill ?? 0);
+        var eff = NationAbilities.ScoutSkill(order.Nation.Name, 905, order.Character?.AgentSkill ?? 0, order.Character?.CommandSkill ?? 0);
         var sroll = eff + _rng.Next(1, 7);
         if (sroll < 12)
         {
@@ -351,7 +351,7 @@ public sealed partial class TurnProcessor
     private object ProcessScoutPC(Order order, Dictionary<string, JsonElement> p, Game game)
     {
         var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character?.LocationHex ?? "");
-        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 920, order.Character?.AgentSkill ?? 0, order.Character?.CommandSkill ?? 0);
+        var eff = NationAbilities.ScoutSkill(order.Nation.Name, 920, order.Character?.AgentSkill ?? 0, order.Character?.CommandSkill ?? 0);
         var sroll = eff + _rng.Next(1, 7);
         if (sroll < 10)
         {
@@ -373,7 +373,7 @@ public sealed partial class TurnProcessor
         if (!IsLandHex(order.GameId, order.Character?.LocationHex))
             return MakeResult(order, "Must be on land", false);
         var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character?.LocationHex ?? "");
-        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 930, order.Character?.AgentSkill ?? 0, order.Character?.CommandSkill ?? 0);
+        var eff = NationAbilities.ScoutSkill(order.Nation.Name, 930, order.Character?.AgentSkill ?? 0, order.Character?.CommandSkill ?? 0);
         var sroll = eff + _rng.Next(1, 7);
         if (sroll < 12)
         {
@@ -431,7 +431,7 @@ public sealed partial class TurnProcessor
         var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character.LocationHex ?? "");
         if (!IsLandHex(order.GameId, order.Character.LocationHex))
             return MakeResult(order, "Must be on land", false);
-        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 910, order.Character.AgentSkill, order.Character.CommandSkill);
+        var eff = NationAbilities.ScoutSkill(order.Nation.Name, 910, order.Character.AgentSkill, order.Character.CommandSkill);
         var roll = eff + _rng.Next(1, 7);
         if (roll < 10)
         {
@@ -454,7 +454,7 @@ public sealed partial class TurnProcessor
         var hex = p.TryGetValue("hex", out var h) ? h.GetString()! : (order.Character.LocationHex ?? "");
         if (!IsLandHex(order.GameId, order.Character.LocationHex))
             return MakeResult(order, "Must be on land", false);
-        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 915, order.Character.AgentSkill, order.Character.CommandSkill);
+        var eff = NationAbilities.ScoutSkill(order.Nation.Name, 915, order.Character.AgentSkill, order.Character.CommandSkill);
         var roll = eff + _rng.Next(1, 7);
         if (roll < 12)
         {
@@ -512,7 +512,7 @@ public sealed partial class TurnProcessor
         if (target.IsKidnapped) return MakeResult(order, "Target is a hostage", false);
         if (target.LocationHex != order.Character.LocationHex)
             return MakeResult(order, "Target must be at the same location", false);
-        var effA = NationAbilities.AssassinSkill(order.Nation?.Name, order.Character.AgentSkill);
+        var effA = NationAbilities.AssassinSkill(order.Nation.Name, order.Character.AgentSkill);
         var spyPenalty = CounterSpyPenalty(target.LocationHex, order.NationId);
         var roll = effA + _rng.Next(1, 7) - spyPenalty;
         var watched = spyPenalty > 0 ? " [counter-espionage -10]" : "";

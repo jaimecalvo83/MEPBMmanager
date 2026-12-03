@@ -72,7 +72,7 @@ public sealed partial class TurnProcessor
         var typeCount = TroopCount(order.Army, troopType);
         var baseTraining = Math.Max(order.Army.Training, 10);
         // La base nacional (RECRUIT_TRAINING_*) es suelo: manda el mando del general si es mayor.
-        var nationBase = NationAbilities.RecruitTrainingFor(order.Nation?.Name, troopType);
+        var nationBase = NationAbilities.RecruitTrainingFor(order.Nation.Name, troopType);
         var recruitTraining = Math.Max(nationBase, Math.Clamp(order.Character?.CommandSkill ?? 10, 10, 100));
         switch (troopType)
         {
@@ -345,7 +345,7 @@ public sealed partial class TurnProcessor
         if (CountTroops(army) >= 100) return "";
         var name = army.Name;
         foreach (var c in _db.Characters.Where(c => c.ArmyId == army.Id).ToList()) c.ArmyId = null;
-        order.Nation?.Armies.Remove(army);
+        order.Nation.Armies.Remove(army);
         _db.Armies.Remove(army);
         return $" ({name} disbanded: under 100 troops)";
     }
@@ -491,7 +491,6 @@ public sealed partial class TurnProcessor
         army.SpareWeaponsMaterial = material;
         order.Status = "resolved";
         order.Result = $"Forged {amount} {material} weapons for Train at {pc.Name} (now {army.SpareWeapons} {material} in Train)";
-        return MakeResult(order, order.Result);
         return MakeResult(order, order.Result);
     }
 }

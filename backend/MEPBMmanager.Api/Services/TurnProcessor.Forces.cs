@@ -321,7 +321,7 @@ public sealed partial class TurnProcessor
             return MakeResult(order, "Armour material must be leather, bronze, steel or mithril", false);
         var food = p.TryGetValue("food", out var fEl) ? Math.Max(0, fEl.GetInt32()) : 0;
         // Reglamento: 5000 de oro fijos; gratis con HIRE_FREE.
-        var cost = NationAbilities.HireArmyCost(order.Nation?.Name);
+        var cost = NationAbilities.HireArmyCost(order.Nation.Name);
         var matUnits = Math.Max(1, (troops + 99) / 100);
         var needsMount = troopType is "HeavyCavalry" or "LightCavalry";
         if (order.Nation.Gold < cost || order.Nation.Food < food
@@ -341,7 +341,7 @@ public sealed partial class TurnProcessor
             NationId = order.NationId,
             Name = nEl.GetString()!,
             LocationHex = pc.LocationHex,
-            Morale = NationAbilities.HireMorale(order.Nation?.Name),
+            Morale = NationAbilities.HireMorale(order.Nation.Name),
             Training = 10,
             Food = food
         };

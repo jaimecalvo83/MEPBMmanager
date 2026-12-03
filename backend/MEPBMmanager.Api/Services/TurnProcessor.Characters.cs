@@ -31,7 +31,7 @@ public sealed partial class TurnProcessor
         if (!IsLandHex(order.GameId, order.Character.LocationHex))
             return MakeResult(order, "Must be on land", false);
         var hex = order.Character.LocationHex ?? "";
-        var eff = NationAbilities.ScoutSkill(order.Nation?.Name, 925, order.Character.AgentSkill, order.Character.CommandSkill);
+        var eff = NationAbilities.ScoutSkill(order.Nation.Name, 925, order.Character.AgentSkill, order.Character.CommandSkill);
         var roll = eff + _rng.Next(1, 7);
         if (roll < 12)
         {
@@ -71,7 +71,7 @@ public sealed partial class TurnProcessor
                       ?? order.Nation.PopulationCentres.FirstOrDefault();
         // Rango inicial 40 si la nación tiene NAME_<TIPO>_40; sigilo/desafío
         // extra (1d6) si tiene NEWCHAR_STEALTH / NEWCHAR_CHALLENGE.
-        var startSkill = NationAbilities.NameCharacterSkill(order.Nation?.Name, type);
+        var startSkill = NationAbilities.NameCharacterSkill(order.Nation.Name, type);
         var ch = new Character
         {
             Id = Guid.NewGuid().ToString(),
@@ -81,8 +81,8 @@ public sealed partial class TurnProcessor
             LocationHex = capital?.LocationHex ?? "0,0",
             MaxHealth = 100,
             Health = 100,
-            Stealth = NationAbilities.HasForNation(order.Nation?.Name, "NEWCHAR_STEALTH") ? _rng.Next(1, 7) : 0,
-            ChallengeRank = NationAbilities.HasForNation(order.Nation?.Name, "NEWCHAR_CHALLENGE") ? _rng.Next(1, 7) : 0,
+            Stealth = NationAbilities.HasForNation(order.Nation.Name, "NEWCHAR_STEALTH") ? _rng.Next(1, 7) : 0,
+            ChallengeRank = NationAbilities.HasForNation(order.Nation.Name, "NEWCHAR_CHALLENGE") ? _rng.Next(1, 7) : 0,
             CommandSkill = type == "commander" ? startSkill : RankParam(p, "command", 0),
             AgentSkill = type == "agent" ? startSkill : RankParam(p, "agent", 0),
             EmissarySkill = type == "emissary" ? startSkill : RankParam(p, "emissary", 0),

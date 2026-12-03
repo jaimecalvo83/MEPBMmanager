@@ -101,7 +101,7 @@ public sealed partial class TurnProcessor
         // Marcha forzada: ignora la parada forzosa ante enemigos.
         // Moral según habilidad nacional (ForceMarchLossDice; base 860: 1-5).
         var res = _movement.MoveArmy(order.Army, order.Character, dest, game, hexes, evasive: false, forceMarch: true);
-        var (lo, hi) = NationAbilities.ForceMarchLossDice(order.Nation?.Name, order.Army.Food > 0);
+        var (lo, hi) = NationAbilities.ForceMarchLossDice(order.Nation.Name, order.Army.Food > 0);
         int loss = hi == 0 ? 0 : _rng.Next(lo, hi + 1);
         if (order.Army != null && loss > 0) order.Army.Morale = Math.Max(0, order.Army.Morale - loss);
         PersistEncounters(res.Encounters);
